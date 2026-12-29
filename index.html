@@ -81,6 +81,7 @@ input[type=text],input[type=search],select{width:100%;min-width:0;min-height:46p
 .cat .l{display:flex;justify-content:space-between;gap:10px}
 .cat .bar{height:8px;margin-top:6px}.cat .bar i{display:block;height:100%;background:var(--c1);border-radius:0 4px 4px 0;min-width:3px}
 table{border-collapse:collapse;width:100%;font-size:.92rem}td,th{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line)}td.r,th.r{text-align:right}
+.cmp td,.cmp th{padding:5px 3px}.cmp{font-size:.88rem}
 summary{min-height:44px;display:flex;align-items:center;color:var(--acc);font-weight:600;cursor:pointer}
 dialog{border:0;border-radius:18px 18px 0 0;background:var(--sf);color:var(--ink);width:100%;max-width:560px;padding:20px 18px calc(20px + env(safe-area-inset-bottom));margin:auto auto 0;max-height:90dvh;overflow:auto}
 dialog::backdrop{background:rgba(6,20,25,.55)}
@@ -170,7 +171,7 @@ const freshState=()=>({v:1,demo:false,accs:[
  {id:"karte",type:"karte",name:"Kreditkarte",iban:"",bal:null,balD:""},
  {id:"spar",type:"spar",name:"Sparkonto",iban:"",bal:null,balD:""},
  {id:"depot",type:"depot",name:"Scalable Depot",iban:"",bal:null,balD:""}],
- tx:[],rules:{},ignore:{},manual:{},maps:{},backup:"",cb:{},big:20000,car:{ex:[],fu:[],fix:{v:0,s:0,o:0}},dep:{key:"",px:{},sh:{},sym:{},tr:[],upd:""}});
+ tx:[],rules:{},ignore:{},manual:{},maps:{},backup:"",cb:{},big:20000,car:{ex:[],fu:[],fix:{v:0,s:0,o:0},cash:0,done:0},dep:{key:"",px:{},sh:{},sym:{},tr:[],upd:""}});
 let S=freshState();
 const acc=id=>S.accs.find(a=>a.id===id);
 
@@ -348,8 +349,24 @@ function data(){
  // Kartenabrechnung zählt nur als Ausgabe, wenn die Einzelumsätze der Karte nicht vorliegen
  tx.forEach(t=>{const k=CATS[t.cat][1];t.k=k==="card"?(firstCard&&t.d>=firstCard?"move":"out"):k});
  const last={};tx.forEach(t=>{if(!last[t.acc]||t.d>last[t.acc])last[t.acc]=t.d});
- cache={tx,last,contracts:findContracts(tx,last)};return cache}
-function monthSum(m,until){const r={out:0,in:0,save:0,cats:{}};for(const t of data().tx){if(t.d.slice(0,7)!==m||(until&&t.d>until))continue;
+ const pend=matchCar(tx,last);cache={tx,last,pend,contracts:[]};cache.contracts=findContracts(tx,last);return cache}
+/* Auto-Einträge mit echten Abbuchungen verbinden: gleicher Betrag, 3 Tage davor bis 14 Tage danach */
+const PAY={k:"Kreditkarte",g:"Girokonto",b:"Bar",o:"Jemand anderes",m:"Gemischt"};
+function matchCar(tx,last){
+ const pend=[],used=new Set(),E=[...S.car.fu.map(f=>({e:f,a:f.a-f.g,fuel:1,lab:"Tankfüllung"})),...S.car.ex.filter(e=>e.s==="b"&&e.a).map(e=>({e,a:e.a,lab:e.t||e.c}))].filter(x=>x.a>0&&x.e.d&&!["b","o","m"].includes(x.e.pay)).sort((a,b)=>a.e.d<b.e.d?-1:1);
+ for(const x of E){const ty=x.e.pay==="k"?["karte"]:x.e.pay==="g"?["giro","paypal"]:["karte","giro","paypal"];
+  const c=tx.filter(t=>t.a===-x.a&&t.k==="out"&&!used.has(t.id)&&ty.includes(acc(t.acc)?.type)&&days(x.e.d,t.d)>=-3&&days(x.e.d,t.d)<=14).sort((a,b)=>Math.abs(days(x.e.d,a.d))-Math.abs(days(x.e.d,b.d)))[0];
+  if(c){used.add(c.id);c.ce=x.e.id;if(x.fuel){if(!c.c)c.cat="auto"}else c.car=1;continue}
+  if(!x.e.pay)continue;
+  const l=S.accs.filter(a=>ty[0]===a.type).map(a=>last[a.id]).filter(Boolean).sort().pop();
+  if(l&&days(x.e.d,l)>14)continue; // Umsätze reichen weiter, Abbuchung kam nicht
+  pend.push({id:"",ce:x.e.id,fuel:x.fuel,d:x.e.d,a:-x.a,lab:x.lab+" (noch nicht abgebucht)",n:"",p:"",t:"",cat:"auto",k:"out",car:x.fuel?0:1,virt:1})}
+ return pend}
+const allOut=()=>[...data().tx,...data().pend];
+function payState(e,fuel){const t=data().tx.find(t=>t.ce===e.id);if(t)return"abgebucht "+dShort(t.d)+" ("+acc(t.acc).name+")";
+ if(e.pay==="k"||e.pay==="g")return!e.d?PAY[e.pay]+", Datum fehlt":data().pend.some(p=>p.ce===e.id)?PAY[e.pay]+", noch nicht abgebucht":PAY[e.pay]+", Abbuchung nicht gefunden";
+ return PAY[e.pay]?.toLowerCase()||""}
+function monthSum(m,until){const r={out:0,in:0,save:0,cats:{}};for(const t of allOut()){if(t.d.slice(0,7)!==m||(until&&t.d>until))continue;
  if(t.k==="out"){r.out-=t.a;r.cats[t.cat]=(r.cats[t.cat]||0)-t.a}else if(t.k==="in")r.in+=t.a;else if(t.k==="save")r.save-=t.a}return r}
 
 const IV=[[1,26,35,"monatlich"],[2,55,67,"alle 2 Monate"],[3,84,98,"vierteljährlich"],[6,174,191,"halbjährlich"],[12,350,380,"jährlich"]];
@@ -408,16 +425,17 @@ function budget(m=todayIso().slice(0,7),today=todayIso()){
  const inc=income(m),cs=data().contracts,own={};cs.forEach(c=>c.ids.forEach(i=>own[i]=c));
  // laufender Monat: alle monatlichen Verträge voll abziehen; vergangene Monate: was wirklich abgebucht wurde
  const past=m<todayIso().slice(0,7),con=past?[]:cs.filter(c=>c.active&&inBud(c)),spent=[],skip=[],extra=[],paid={};
- for(const t of data().tx){if(t.d.slice(0,7)!==m)continue;
+ for(const t of allOut()){if(t.d.slice(0,7)!==m)continue;
   if(t.k==="in"){if(inc.some(x=>x.src)&&!isFixed(t))extra.push(t);continue}
   if(t.k!=="out")continue;const c=own[t.id];
+  if(t.car){skip.push(t);continue}
   if(c&&inBud(c)&&(past||c.active)){if(past)(paid[c.id]??={...c,months:1,amount:0}).amount-=t.a;continue}
   if(t.a>0&&t.x==null&&["versicherung","gebuehren"].includes(t.cat)){skip.push(t);continue}
   const auto=(c&&!inBud(c)&&c.months>1)||(t.a<0&&(-t.a>=S.big||SPECIAL.test((t.lab+" "+t.p).toLowerCase())||(/landesamt/i.test(t.lab)&&/pk-nr/i.test(t.p))));
   ((t.x!=null?t.x:auto)?skip:spent).push(t)}
  con.push(...Object.values(paid));
  const sum=l=>l.reduce((s,x)=>s+x,0),I=sum(inc.map(x=>x.a)),C=sum(con.map(c=>c.amount/c.months)),A=-sum(spent.map(t=>t.a)),left=Math.max(1,days(today,monthEnd(m))+1),free=Math.round(I-C-A);
- return{m,inc,con,spent,skip,I,C,A,skipSum:-sum(skip.map(t=>t.a)),extra,extraSum:sum(extra.map(t=>t.a)),free,left,perDay:free>0?Math.floor(free/left):0}}
+ return{m,inc,con,spent,skip,I,C,A,skipSum:-sum(skip.map(t=>t.a)),carSum:-sum(skip.filter(t=>t.car).map(t=>t.a)),extra,extraSum:sum(extra.map(t=>t.a)),free,left,perDay:free>0?Math.floor(free/left):0}}
 
 /* Was wirklich da ist: Girokonto ohne das Geld für nächsten Monat, ohne offene Karte und offene Abbuchungen */
 function realMoney(v,today=todayIso()){
@@ -425,7 +443,8 @@ function realMoney(v,today=todayIso()){
  const nm=shiftM(v.m,1),giro=gs.reduce((s,a)=>s+a.bal,0),bd=gs.map(a=>a.balD).sort().pop();
  const next=data().tx.filter(t=>t.a>0&&t.d<=bd&&acc(t.acc)?.type==="giro"&&t.k!=="move"&&t.k!=="save"&&SOURCES.some(([,re,late])=>re.test((t.lab+" "+t.p+" "+t.t).toLowerCase())&&payMonth(t,late)===nm)).reduce((s,t)=>s+t.a,0);
  const card=S.accs.filter(a=>a.type==="karte"&&a.bal<0).reduce((s,a)=>s+Math.max(0,-a.bal+data().tx.filter(t=>t.cat==="karte"&&t.a<0&&t.d>a.balD&&acc(t.acc)?.type==="giro").reduce((x,t)=>x+t.a,0)),0),due=openDues(today).reduce((s,c)=>s+c.amount,0),exp=v.inc.filter(x=>x.exp).reduce((s,x)=>s+x.a,0);
- return{giro,next,nm,card,due,exp,bd,free:giro-next-card-due+exp}}
+ const pend=-data().pend.reduce((s,t)=>s+t.a,0);
+ return{giro,next,nm,card,due,exp,bd,pend,free:giro-next-card-due-pend+exp}}
 /* Kartenkäufe aus einer CSV, die mit Plus statt Minus gespeichert wurden */
 const cardCsv=()=>S.tx.filter(t=>acc(t.acc)?.type==="karte"&&t.src!=="fg");
 const isSettle=t=>/ausgleich|abrechnung|einzahlung|lastschrift|zahlung.{0,12}(dank|erhalten)/i.test(t.n+" "+t.p+" "+t.t);
@@ -517,7 +536,7 @@ const TABS=[["start","Übersicht",'<path d="M4 11.5 12 5l8 6.5V20h-5.5v-5h-5v5H4
 const UI={m:todayIso().slice(0,7),q:"",fAcc:"",fCat:"",fMon:"",lim:120};
 const tab=()=>{const h=location.hash.slice(1);return h==="depot"||TABS.some(t=>t[0]===h)?h:"start"};
 const amt=(a,sign=true)=>`<span class="num ${a>0&&sign?"pos":""}">${a>0&&sign?"+":""}${eur(a)}</span>`;
-const txRow=(t,date)=>`<li><button class="row" data-act="tx" data-id="${t.id}"><span class="a"><span class="t" style="display:block">${esc(t.lab)}</span><span class="sub" style="display:block">${date?dShort(t.d)+", ":""}${esc(CATS[t.cat][0])}</span></span>${amt(t.a)}</button></li>`;
+const txRow=(t,date)=>`<li><button class="row" ${t.virt?`data-act="${t.fuel?"fuel":"cex"}" data-id="${esc(t.ce)}"`:`data-act="tx" data-id="${t.id}"`}><span class="a"><span class="t" style="display:block">${esc(t.lab)}</span><span class="sub" style="display:block">${date?dShort(t.d)+", ":""}${esc(CATS[t.cat][0])}</span></span>${amt(t.a)}</button></li>`;
 const dueTxt=(d,today=todayIso())=>{const n=days(today,d);return n<0?"war fällig am "+dShort(d):n===0?"heute":n===1?"morgen":n<7?"in "+n+" Tagen":"am "+dShort(d)};
 function notes(){let h="";const g=S.accs.filter(a=>a.type==="giro").map(a=>data().last[a.id]).filter(Boolean).sort().pop();
  if(wrongSigns())h+=`<div class="note"><span><strong>Deine Kartenkäufe sind mit Plus gespeichert.</strong> Deshalb zeigt die App zu viel verfügbares Geld.</span><button class="link" data-act="fixsign">Jetzt korrigieren</button></div>`;
@@ -539,9 +558,9 @@ function vStart(){
   const R=realMoney(v),L=(t,a,n="")=>`<div class="led" style="grid-template-columns:1fr auto"><span>${t}${n?` <span class="sub">${n}</span>`:""}</span><b class="num">${eur(a)}</b></div>`,soon=v.left<=7?(n=>`<p class="sub" style="padding:8px 0 12px;border-top:1px solid var(--line)">Im ${mName(n.m,false)} startest du nach Abzug der Verträge mit ${eur(n.I-n.C)}.</p>`)(budget(shiftM(m,1))):"";
   if(R&&R.free<v.free){const f=R.free;h+=`<section class="hero"><h2>Noch verfügbar im ${mName(m,false)}</h2><div class="big num ${f<0?"neg":""}">${eur(f)}</div>
   <p class="sub" style="margin-bottom:14px">${f>0?(v.left>1?`rund ${eur0(Math.floor(f/v.left))} pro Tag, noch ${v.left} Tage`:"heute ist der letzte Tag im Monat"):`Das Geld für ${mName(m,false)} ist aufgebraucht.`}</p>
-  ${L("Girokonto",R.giro,"Stand "+dShort(R.bd))}${R.next?L("Schon für "+mName(R.nm,false)+" gedacht",-R.next):""}${R.exp?L("Kommt noch diesen Monat",R.exp):""}${R.card?L("Kreditkarte, noch nicht abgebucht",-R.card):""}${R.due?L("Verträge, noch offen",-R.due):""}
+  ${L("Girokonto",R.giro,"Stand "+dShort(R.bd))}${R.next?L("Schon für "+mName(R.nm,false)+" gedacht",-R.next):""}${R.exp?L("Kommt noch diesen Monat",R.exp):""}${R.card?L("Kreditkarte, noch nicht abgebucht",-R.card):""}${R.pend?L("Fürs Auto eingetragen, noch nicht abgebucht",-R.pend):""}${R.due?L("Verträge, noch offen",-R.due):""}
   <div class="led sum" style="grid-template-columns:1fr auto"><b>Noch verfügbar</b><b class="num">${eur(f)}</b></div>
-  <button class="led" style="grid-template-columns:1fr auto" data-act="go" data-to="ausgaben"><span class="sub">Vom Monatsbudget wäre mehr übrig, aber so viel liegt nicht mehr auf dem Konto, z. B. wegen Sonderposten.</span><span class="num sub">${eur(v.free)}</span></button>${soon}</section>`}
+  <button class="led" style="grid-template-columns:1fr auto" data-act="go" data-to="ausgaben"><span class="sub">Vom Monatsbudget wäre mehr übrig, aber so viel liegt nicht mehr auf dem Konto${v.carSum?`: ${eur0(v.carSum)} gingen in diesem Monat fürs Auto weg`:", z. B. wegen Sonderposten"}.</span><span class="num sub">${eur(v.free)}</span></button>${soon}</section>`}
   else h+=`<section class="hero"><h2>Noch verfügbar im ${mName(m,false)}</h2><div class="big num ${v.free<0?"neg":""}">${eur(v.free)}</div>
   <p class="sub">${v.free>0?(v.left>1?`rund ${eur0(v.perDay)} pro Tag, noch ${v.left} Tage`:"heute ist der letzte Tag im Monat"):"Du hast mehr ausgegeben, als dein Monatsbudget hergibt."}</p>
   ${v.free>0?`<div class="seg" aria-hidden="true"><i style="flex:${v.free/tot};background:var(--c1)" title="Noch verfügbar ${eur(v.free)}"></i>${v.C?`<i style="flex:${v.C/tot};background:var(--c2)" title="Monatliche Verträge ${eur(v.C)}"></i>`:""}${A?`<i style="flex:${A/tot};background:var(--c3)" title="Ausgegeben ${eur(A)}"></i>`:""}</div>`:`<div style="height:12px"></div>`}
@@ -577,21 +596,21 @@ function txList(){
 const sg=a=>`<b class="num ${a>0?"pos":a<0?"neg":""}">${a>0?"+":""}${eur(a)}</b>`;
 function vAus(){
  const m=UI.m,cur=todayIso().slice(0,7),first=data().tx.at(-1).d.slice(0,7),v=budget(m),now=m===cur;
- const ms=Array.from({length:12},(_,i)=>shiftM(cur,i-11)).filter(x=>x>=first),B=ms.map(x=>budget(x)),sp=b=>Math.max(0,b.skipSum),nm=b=>Math.max(0,monthSum(b.m).out-b.skipSum),mx=Math.max(1,...B.map(b=>nm(b)+sp(b)));
+ const ms=Array.from({length:12},(_,i)=>shiftM(cur,i-11)).filter(x=>x>=first),B=ms.map(x=>budget(x)),sp=b=>Math.max(0,b.skipSum-b.carSum),ca=b=>b.carSum,nm=b=>Math.max(0,monthSum(b.m).out-b.skipSum),anyCar=B.some(b=>b.carSum),mx=Math.max(1,...B.map(b=>nm(b)+sp(b)+ca(b)));
  const sc={...monthSum(m).cats};v.skip.forEach(t=>sc[t.cat]+=t.a);
  const cats=Object.entries(sc).filter(x=>Math.abs(x[1])>0).sort((a,b)=>b[1]-a[1]),cm=Math.max(1,...cats.map(c=>c[1]));
- const S1=v.extraSum-v.skipSum,sl=[...v.skip,...v.extra].sort((a,b)=>Math.abs(b.a)-Math.abs(a.a)),bt=(l,t,a,n)=>`<button class="led" style="grid-template-columns:1fr auto" data-act="blist" data-l="${l}" data-m="${m}"><span>${t} <span class="sub">${n}</span></span><b class="num">${eur(a)}</b></button>`;
+ const S1=v.extraSum-v.skipSum,cl=v.skip.filter(t=>t.car),sl=[...v.skip.filter(t=>!t.car),...v.extra].sort((a,b)=>Math.abs(b.a)-Math.abs(a.a)),bt=(l,t,a,n)=>`<button class="led" style="grid-template-columns:1fr auto" data-act="blist" data-l="${l}" data-m="${m}"><span>${t} <span class="sub">${n}</span></span><b class="num">${eur(a)}</b></button>`;
  return head("Ausgaben",`<div class="mon"><button class="btn" data-act="mon" data-n="-1" aria-label="Vorheriger Monat" ${m<=first?"disabled":""}>‹</button><strong>${mName(m)}</strong><button class="btn" data-act="mon" data-n="1" aria-label="Nächster Monat" ${m>=cur?"disabled":""}>›</button></div>`)+notes()+
  `<section class="hero"><h2>${v.free<0?"Mehr ausgegeben als geplant":now?"Vom Monatsbudget noch übrig":"Gespart"}</h2><div class="big num ${v.free<0?"neg":"pos"}">${eur(Math.abs(v.free))}</div><p class="sub" style="margin-bottom:14px">${v.free<0?"So viel lag über deinem Monatsbudget, Sonderposten nicht mitgezählt.":now?"Sonderposten sind hier nicht mitgezählt.":"Vom Monatsbudget übrig, Sonderposten nicht mitgezählt."}</p>
  <div class="led" style="grid-template-columns:1fr auto"><span>Feste Einnahmen</span><b class="num">${eur(v.I)}</b></div>${bt("con","Monatliche Verträge",-v.C,v.con.length)}${bt("spent","Laufende Ausgaben",-v.A,v.spent.length)}
  <div class="led sum" style="grid-template-columns:1fr auto"><b>${v.free<0?"Überzogen":"Übrig"}</b>${sg(v.free)}</div></section>
- <div class="cols"><section><div class="sec-h"><h2>Sonderposten</h2>${sg(S1)}</div>${sl.length?`<ul class="list">${sl.slice(0,6).map(t=>txRow(t,1)).join("")}</ul>${sl.length>6?`<details><summary>${sl.length-6} weitere anzeigen</summary><ul class="list">${sl.slice(6).map(t=>txRow(t,1)).join("")}</ul></details>`:""}`:`<p class="sub">In diesem Monat gibt es keine.</p>`}
- <div class="led sum" style="grid-template-columns:1fr auto;margin-top:10px"><b>Unterm Strich mit Sonderposten</b>${sg(v.free+S1)}</div></section>
+ <div class="cols"><section><div class="sec-h"><h2>Sonderposten</h2>${sg(S1)}</div>${cl.length?`<details open style="border-top:1px solid var(--line)"><summary style="justify-content:space-between;color:var(--ink)"><span>Autokauf <span class="sub">${cl.length}</span></span><span class="num">${eur(-v.carSum)}</span></summary><ul class="list" style="margin-left:14px">${cl.map(t=>txRow(t,1)).join("")}</ul></details>`:""}${!sl.length&&cl.length?"":sl.length?`<ul class="list">${sl.slice(0,6).map(t=>txRow(t,1)).join("")}</ul>${sl.length>6?`<details><summary>${sl.length-6} weitere anzeigen</summary><ul class="list">${sl.slice(6).map(t=>txRow(t,1)).join("")}</ul></details>`:""}`:`<p class="sub">In diesem Monat gibt es keine.</p>`}
+ <div class="led sum" style="grid-template-columns:1fr auto;margin-top:10px"><b>Unterm Strich mit Sonderposten</b>${sg(v.free+S1)}</div>${cl.length?`<div class="led" style="grid-template-columns:1fr auto"><b>Ohne das Auto</b>${sg(v.free+S1+v.carSum)}</div>`:""}${!S.car.done&&carCand().some(x=>x.on&&-x.t.a>=S.big)?`<div class="note" style="margin-top:12px"><span>War in den letzten Monaten einiges fürs Auto?</span><button class="link" data-act="clink">Autokauf zuordnen</button></div>`:""}</section>
  <section><h2 style="margin-bottom:2px">Wofür</h2><p class="sub" style="margin-bottom:6px">Verträge und laufende Ausgaben, ohne Sonderposten</p>${cats.length?cats.map(([c,x])=>`<button class="cat" data-act="cat" data-c="${c}"><span class="l"><span>${esc(CATS[c][0])}</span><span class="num">${eur(x)}</span></span><span class="bar" style="display:block"><i style="width:${Math.max(0,x/cm*100)}%"></i></span></button>`).join(""):"<p>In diesem Monat gibt es noch keine Ausgaben.</p>"}</section>
- <section><h2 style="margin-bottom:2px">Ausgaben pro Monat</h2><p class="sub">${mName(m)}: ${eur0(monthSum(m).out-v.skipSum)} laufend und Verträge, ${eur0(v.skipSum)} Sonderposten</p><div class="chart">${B.map(b=>`<button data-act="setm" data-m="${b.m}" aria-pressed="${b.m===m}" aria-label="${mName(b.m)}: laufend ${eur(nm(b))}, Sonderposten ${eur(sp(b))}" title="${mName(b.m)}: laufend ${eur(nm(b))}, Sonderposten ${eur(sp(b))}">${sp(b)?`<i style="height:${sp(b)/mx*84}%;background:var(--c2);margin-bottom:2px"></i>`:""}<i style="height:${Math.max(1,nm(b)/mx*84)}%;${sp(b)?"border-radius:0":""}"></i></button>`).join("")}</div>
+ <section><h2 style="margin-bottom:2px">Ausgaben pro Monat</h2><p class="sub">${mName(m)}: ${eur0(monthSum(m).out-v.skipSum)} laufend und Verträge, ${eur0(v.skipSum-v.carSum)} ${v.carSum?"andere ":""}Sonderposten${v.carSum?`, ${eur0(v.carSum)} Autokauf`:""}</p><div class="chart">${B.map(b=>`<button data-act="setm" data-m="${b.m}" aria-pressed="${b.m===m}" aria-label="${mName(b.m)}: laufend ${eur(nm(b))}, Sonderposten ${eur(sp(b))}${ca(b)?", Auto "+eur(ca(b)):""}" title="${mName(b.m)}: laufend ${eur(nm(b))}, Sonderposten ${eur(sp(b))}${ca(b)?", Auto "+eur(ca(b)):""}">${ca(b)?`<i style="height:${ca(b)/mx*84}%;background:var(--c3);margin-bottom:2px"></i>`:""}${sp(b)?`<i style="height:${sp(b)/mx*84}%;background:var(--c2);margin-bottom:2px${ca(b)?";border-radius:0":""}"></i>`:""}<i style="height:${Math.max(1,nm(b)/mx*84)}%;${sp(b)||ca(b)?"border-radius:0":""}"></i></button>`).join("")}</div>
  <div class="xl" style="margin-bottom:10px" aria-hidden="true">${ms.map(x=>`<span>${mName(x,false).slice(0,3)}</span>`).join("")}</div>
- <p class="sub" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap"><span><i class="dot" style="display:inline-block;background:var(--c1)"></i> Laufend und Verträge</span><span><i class="dot" style="display:inline-block;background:var(--c2)"></i> Sonderposten</span></p></section>
- <section><h2 style="margin-bottom:8px">Monate im Vergleich</h2><table><tr><th>Monat</th><th class="r">Gespart</th><th class="r">Sonder&shy;posten</th><th class="r">Unterm Strich</th></tr>${[...B].reverse().map(b=>{const e=b.extraSum-b.skipSum,c=x=>`<td class="r num ${x<0?"neg":""}">${eur0(x)}</td>`;return`<tr><td><button class="link" style="padding:4px 0;min-height:36px" data-act="setm" data-m="${b.m}">${mName(b.m,false).slice(0,3)} ${b.m.slice(2,4)}</button></td>${c(b.free)}${c(e)}${c(b.free+e)}</tr>`}).join("")}</table></section></div>`}
+ <p class="sub" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap"><span><i class="dot" style="display:inline-block;background:var(--c1)"></i> Laufend und Verträge</span><span><i class="dot" style="display:inline-block;background:var(--c2)"></i> ${anyCar?"Andere Sonderposten":"Sonderposten"}</span>${anyCar?`<span><i class="dot" style="display:inline-block;background:var(--c3)"></i> Autokauf</span>`:""}</p></section>
+ <section><h2 style="margin-bottom:8px">Monate im Vergleich</h2><table class="cmp"><tr><th>Monat</th><th class="r">Gespart</th>${anyCar?`<th class="r">Auto</th><th class="r">Andere Sonder&shy;posten</th><th class="r">Unterm Strich</th>`:`<th class="r">Sonder&shy;posten</th><th class="r">Unterm Strich</th>`}</tr>${[...B].reverse().map(b=>{const e=b.extraSum-b.skipSum,c=x=>`<td class="r num ${x<0?"neg":""}">${eur0(x)}</td>`;return`<tr><td><button class="link" style="padding:4px 0;min-height:36px;white-space:nowrap" data-act="setm" data-m="${b.m}">${mName(b.m,false).slice(0,3)} ${b.m.slice(2,4)}</button></td>${c(b.free)}${anyCar?(b.carSum?c(-b.carSum):`<td class="r sub">–</td>`)+c(e+b.carSum):c(e)}${c(b.free+e)}</tr>`}).join("")}</table></section></div>`}
 
 function vCon(){
  const all=data().contracts,act=all.filter(c=>c.active),end=all.filter(c=>!c.active),dues=openDues(),ids=new Set(dues.map(c=>c.id));
@@ -662,6 +681,30 @@ function dTrade(pre){
   const sy=$("#ws").value.trim().toUpperCase();if(!$("#tw").value&&sy)S.dep.sym[i]=sy;
   S.dep.tr.push({id:uid(),ts:Date.now(),d,isin:i,name,buy:g.b,n:g.n,pr:g.pr,a:g.a});dlg.close();const ok=await save();render();if(ok)toast(g.b?"Kauf eingetragen":"Verkauf eingetragen");if(g.b&&S.dep.key&&!S.dep.px[i])updPrices(true)}}
 /* ---------- Auto ---------- */
+/* Welche hohen Abbuchungen könnten zum Autokauf gehören? Sprit bleibt eine laufende Ausgabe. */
+function carCand(){
+ const from=addDays(todayIso(),-120),own={};data().contracts.forEach(c=>c.ids.forEach(i=>own[i]=c));
+ const L=data().tx.filter(t=>t.d>=from&&t.k==="out"&&t.a<0&&!own[t.id]).map(t=>{const w=(t.lab+" "+t.p).toLowerCase(),tag=/auto(?!mat)/i.test(t.g||""),re=/(kfz|auto).{0,3}(steuer|versicherung)|reifen|felge|delticom|zulassung|kennzeichen|autoteile|autohaus|dekra|t[üu]v\b/.test(w);return{t,sure:tag||re,big:-t.a>=S.big&&["sonstiges","bargeld","auto","shopping"].includes(t.cat)}}).filter(x=>x.sure||x.big);
+ const an=L.filter(x=>x.sure).map(x=>x.t.d);L.forEach(x=>x.on=x.t.car||(!S.car.done&&(x.sure||an.some(d=>Math.abs(days(d,x.t.d))<=30))));return L}
+function carMoney(){
+ const l=data().tx.filter(t=>t.car),konto=-l.reduce((s,t)=>s+t.a,0),cost=S.car.ex.filter(e=>e.s==="b").reduce((s,e)=>s+(e.a||0),0),d=l.map(t=>t.d).sort();
+ const saved=d.length?data().tx.filter(t=>t.k==="save"&&t.d>=d[0]&&t.d<=d.at(-1)).reduce((s,t)=>s+t.a,0):0;
+ const P=S.car.ex.filter(e=>e.s==="b"&&e.a),bar=P.filter(e=>e.pay==="b"),oth=P.filter(e=>e.pay==="o"),pd=data().pend.filter(t=>!t.fuel),sm=x=>x.reduce((s,e)=>s+Math.abs(e.a),0);
+ return{l,konto,cost,cash:S.car.cash,bar,oth,pd,rest:cost-konto-S.car.cash-sm(bar)-sm(oth)-sm(pd),saved,from:d[0],to:d.at(-1)}}
+function dCarLink(){const L=carCand();
+ sheet(`<h2>Was gehört zum Autokauf?</h2><p class="sub">Hake alle Abbuchungen an, die fürs Auto waren, auch Bargeld und die Rückzahlung von geliehenem Geld. Sprit lässt du weg, der zählt als laufende Ausgabe.</p>
+ ${L.length?L.map(({t,on})=>`<label class="chk" style="border-bottom:1px solid var(--line);margin:0"><input type="checkbox" data-c="${t.id}" ${on?"checked":""}><span style="flex:1;min-width:0">${esc(t.lab)}<span class="sub" style="display:block">${dLong(t.d)}, ${esc(CATS[t.cat][0])}</span></span><b class="num">${eur(-t.a)}</b></label>`).join(""):"<p>In den letzten vier Monaten gibt es keine passenden Abbuchungen.</p>"}
+ <label for="ch">Eigenes Bargeld für den Kaufpreis (€)</label><input type="text" id="ch" inputmode="decimal" placeholder="0" value="${S.car.cash?cm(S.car.cash):""}"><p class="sub">Nur Geld, das du schon zu Hause hattest. Reifen und Ähnliches, das du bar bezahlt hast, stellst du bei der jeweiligen Ausgabe auf „Bar“.</p><p class="neg" id="cq"></p>
+ <div class="acts">${cancel}<button class="btn pri" id="ok">Speichern</button></div>`);
+ $("#ok").onclick=async()=>{const v=$("#ch").value.trim(),c=v?parseAmount(v):0;if(c==null||c<0){$("#cq").textContent="Diesen Betrag kann ich nicht lesen. Schreib ihn so: 2000";return}
+  const by=new Map(S.tx.map(t=>[t.id,t]));dlg.querySelectorAll("[data-c]").forEach(b=>{const t=by.get(b.dataset.c);if(b.checked)t.car=1;else delete t.car});S.car.cash=c;S.car.done=1;reset();dlg.close();if(await save())toast("Autokauf zugeordnet");render()}}
+function carBox(){const m=carMoney(),R=(t,a,b)=>`<div class="led" style="grid-template-columns:1fr auto"><span>${t}</span>${b?`<b class="num">${eur(a)}</b>`:`<span class="num">${eur(a)}</span>`}</div>`;
+ const E=(e,t)=>`<button class="led" style="grid-template-columns:1fr auto" data-act="cex" data-id="${esc(e.ce||e.id)}"><span>${esc(e.lab||e.t||e.c)}${t?` <span class="sub">${t}</span>`:""}</span><span class="num">${eur(-Math.abs(e.a))}</span></button>`;
+ if(!m.l.length&&!m.cash&&!m.bar.length&&!m.oth.length&&!m.pd.length)return data().tx.length?`<section><h2>Womit bezahlt</h2><p style="margin:6px 0 12px">Ordne die hohen Abbuchungen dem Auto zu. Dann rechnet die App das Auto aus deinen Monaten heraus.</p><button class="btn" data-act="clink">Abbuchungen zuordnen</button></section>`:"";
+ return`<section><div class="sec-h"><h2>Womit bezahlt</h2><button class="link" data-act="clink">Ändern</button></div>${R("Autokosten ohne Tanken",m.cost,1)}${m.cash?R("Bargeld für den Kaufpreis",-m.cash):""}${m.bar.map(e=>E(e,"bar")).join("")}${m.oth.map(e=>E(e,"jemand anderes")).join("")}${m.pd.map(e=>E(e,"")).join("")}${m.l.map(t=>`<button class="led" style="grid-template-columns:1fr auto" data-act="tx" data-id="${t.id}"><span>${esc(t.lab)} <span class="sub">${dShort(t.d)}</span></span><span class="num">${eur(t.a)}</span></button>`).join("")}
+ <div class="led sum" style="grid-template-columns:1fr auto"><b>${m.rest>0?"Noch nicht erklärt":m.rest<0?"Mehr bezahlt als eingetragen":"Alles erklärt"}</b><b class="num">${eur(Math.abs(m.rest))}</b></div>
+ <p class="sub">${m.rest>0?"So viel findet die App noch nicht. Tippe unten bei den Ausgaben die Einträge an und wähle, womit du bezahlt hast.":m.rest<0?"Vielleicht fehlt bei den Ausgaben noch ein Betrag.":""}</p>
+ ${m.saved>0?`<p style="margin-top:10px">In dieser Zeit hast du ${eur(m.saved)} aus Depot und Sparkonto geholt.</p>`:""}</section>`}
 const CC=["Kauf","Reifen/Felgen","Werkstatt","Versicherung","Steuer","Reisen","Sonstiges"];
 const isCar=W=>!!(W["Ausgaben"]&&W["Tanken"]&&W["Tanken"].some(r=>r.includes("km-Stand")));
 function table(rows,key){const i=rows.findIndex(r=>r.includes(key));if(i<0)return[];const h=rows[i];return rows.slice(i+1).map(r=>Object.fromEntries(h.map((n,k)=>[n,r[k]??""])))}
@@ -695,24 +738,26 @@ function vAuto(){
  <div class="trio"><div><div class="sub">Verbrauch auf 100 km</div><div class="v num">${st.cons?dec(st.cons,1)+" l":"–"}</div></div><div><div class="sub">Preis je Liter</div><div class="v num">${st.price?dec(st.price,2)+" €":"–"}</div></div><div><div class="sub">Sprit für 100 km</div><div class="v num">${st.cons&&st.price?dec(st.cons*st.price,2)+" €":"–"}</div></div></div>
  <div class="cols"><section><h2 style="margin-bottom:6px">Wofür</h2>${cs.map(([k,x])=>`<div class="cat"><span class="l"><span>${esc(k)}</span><span class="num">${eur(x)}</span></span><span class="bar" style="display:block"><i style="width:${x/mx*100}%"></i></span></div>`).join("")}</section>
  <section><div class="sec-h"><h2>Laufende Kosten</h2><button class="link" data-act="cfix">Ändern</button></div><table><tr><th></th><th class="r">pro Jahr</th><th class="r">pro Monat</th></tr>${L("Versicherung",F.v,F.v/12)}${L("Kfz-Steuer",F.s,F.s/12)}${F.o?L("Sonstiges",F.o,F.o/12):""}${L("Tanken, Schnitt",st.fuelM*12,st.fuelM)}<tr><td><b>Zusammen</b></td><td class="r num"><b>${eur(fy+st.fuelM*12)}</b></td><td class="r num"><b>${eur(fy/12+st.fuelM)}</b></td></tr></table></section>
- <section><div class="sec-h"><h2>Tankbuch</h2>${st.lastKm?`<span class="sub">zuletzt ${nf(st.lastKm)} km</span>`:""}</div><ul class="list">${fu.map(f=>{const k=st.dist[f.id];return`<li><button class="row" data-act="fuel" data-id="${esc(f.id)}"><span class="a"><span class="t" style="display:block">${f.l?dec(f.l,2)+" l"+(f.a?" zu "+dec(f.a/100/f.l,2)+" €":""):esc(f.n||"Tankfüllung")}</span><span class="sub" style="display:block">${dOr(f.d)}${k>0&&f.l?`, ${nf(k)} km, ${dec(f.l/k*100,1)} l/100 km`:""}${f.g?`, Gutschein ${eur(f.g)}`:""}</span></span><span class="num">${eur(own(f))}</span></button></li>`}).join("")}</ul></section>
- <section><div class="sec-h"><h2>Ausgaben</h2></div><ul class="list">${ex.map(e=>`<li><button class="row" data-act="cex" data-id="${esc(e.id)}"><span class="a"><span class="t" style="display:block">${esc(e.t||e.c)}</span><span class="sub" style="display:block">${e.s==="p"?"geplant, ":""}${esc(e.c)}, ${dOr(e.d)}</span></span>${e.a!=null?`<span class="num">${eur(e.a)}</span>`:`<span style="color:var(--acc);font-weight:600">Betrag eintragen</span>`}</button></li>`).join("")}</ul></section>
+ ${carBox()}
+ <section><div class="sec-h"><h2>Tankbuch</h2>${st.lastKm?`<span class="sub">zuletzt ${nf(st.lastKm)} km</span>`:""}</div><ul class="list">${fu.map(f=>{const k=st.dist[f.id];return`<li><button class="row" data-act="fuel" data-id="${esc(f.id)}"><span class="a"><span class="t" style="display:block">${f.l?dec(f.l,2)+" l"+(f.a?" zu "+dec(f.a/100/f.l,2)+" €":""):esc(f.n||"Tankfüllung")}</span><span class="sub" style="display:block">${dOr(f.d)}${k>0&&f.l?`, ${nf(k)} km, ${dec(f.l/k*100,1)} l/100 km`:""}${f.g?`, Gutschein ${eur(f.g)}`:""}</span>${(x=>x?`<span class="sub" style="display:block">${esc(x)}</span>`:"")(payState(f))}</span><span class="num">${eur(own(f))}</span></button></li>`}).join("")}</ul></section>
+ <section><div class="sec-h"><h2>Ausgaben</h2></div><ul class="list">${ex.map(e=>`<li><button class="row" data-act="cex" data-id="${esc(e.id)}"><span class="a"><span class="t" style="display:block">${esc(e.t||e.c)}</span><span class="sub" style="display:block">${e.s==="p"?"geplant, ":""}${esc(e.c)}, ${dOr(e.d)}</span>${e.s==="b"?(x=>x?`<span class="sub" style="display:block">${esc(x)}</span>`:"")(payState(e)):""}</span>${e.a!=null?`<span class="num">${eur(e.a)}</span>`:`<span style="color:var(--acc);font-weight:600">Betrag eintragen</span>`}</button></li>`).join("")}</ul></section>
  ${ms.length?`<section><h2 style="margin-bottom:6px">Kosten pro Monat</h2><table><tr><th>Monat</th><th class="r">Tanken</th><th class="r">Sonstiges</th><th class="r">Summe</th></tr>${ms.map(k=>`<tr><td>${mName(k,false).slice(0,3)} ${k.slice(2,4)}</td><td class="r num">${eur(mo[k][0])}</td><td class="r num">${eur(mo[k][1])}</td><td class="r num">${eur(mo[k][0]+mo[k][1])}</td></tr>`).join("")}</table>${nod?`<p class="sub" style="margin-top:8px">Einträge ohne Datum fehlen in dieser Tabelle. Tippe sie an und trag das Datum nach.</p>`:""}</section>`:""}</div>
  <p class="sub" style="margin-top:20px">Dieser Bereich ist eine eigene Übersicht. Er ändert nichts an deinem Monatsbudget, denn die Zahlungen kommen dort schon über Konto und Karte an.</p>`}
 const fld=(id,l,v,x="")=>`<div><label for="${id}">${l}</label><input id="${id}" value="${esc(v)}" ${x||'type="text" inputmode="decimal"'}></div>`,G2='style="display:grid;grid-template-columns:1fr 1fr;gap:0 10px"',DI=`type="date" max="2099-12-31" style="width:100%;min-height:46px;border:1px solid var(--line);border-radius:10px;background:var(--sf);padding:8px 12px"`,cm=a=>a==null?"":(a/100).toFixed(2).replace(".",",");
+const paySel=v=>`<div><label for="py">Bezahlt mit</label><select id="py"><option value="">Weiß ich nicht</option>${Object.entries(PAY).map(([k,l])=>`<option value="${k}" ${k===v?"selected":""}>${l}</option>`).join("")}</select></div>`;
 function carSave(list,o,msg){return async()=>{const i=S.car[list].findIndex(x=>x.id===o.id);if(i>-1)S.car[list][i]=o;else S.car[list].push(o);dlg.close();if(await save())toast(msg);render()}}
 const carDel=(list,id)=>{const b=$("#cd");if(b)b.onclick=async()=>{S.car[list]=S.car[list].filter(x=>x.id!==id);dlg.close();if(await save())toast("Eintrag gelöscht");render()}};
 function dFuel(id){const f=S.car.fu.find(x=>x.id===id),st=carStats(),nk=x=>x?String(x).replace(".",","):"";
- sheet(`<h2>${f?"Tankfüllung ändern":"Tankfüllung eintragen"}</h2><div ${G2}>${fld("fd","Datum",f?f.d:todayIso(),DI)}${fld("fk","Kilometerstand",f?nk(f.km):"",`type="text" inputmode="numeric" placeholder="${st.lastKm?"zuletzt "+st.lastKm:""}"`)}${fld("fl2","Liter",f?nk(f.l):"")}${fld("fa","Betrag (€)",f?cm(f.a):"")}${fld("fg","Gutschein (€)",f&&f.g?cm(f.g):"")}${fld("fn","Notiz",f?f.n:"",'type="text"')}</div><p id="fs" style="margin-top:12px;font-weight:600"></p><p class="neg" id="fe"></p><div class="acts">${f?`<button class="btn bad" id="cd">Löschen</button>`:""}${cancel}<button class="btn pri" id="ok">Speichern</button></div>`);
- const get=()=>({id:f?.id||uid(),d:$("#fd").value,km:Math.round(num($("#fk").value.replace(/\./g,""))),l:num($("#fl2").value),a:parseAmount($("#fa").value),g:parseAmount($("#fg").value)||0,n:$("#fn").value.trim()});
+ sheet(`<h2>${f?"Tankfüllung ändern":"Tankfüllung eintragen"}</h2><div ${G2}>${fld("fd","Datum",f?f.d:todayIso(),DI)}${fld("fk","Kilometerstand",f?nk(f.km):"",`type="text" inputmode="numeric" placeholder="${st.lastKm?"zuletzt "+st.lastKm:""}"`)}${fld("fl2","Liter",f?nk(f.l):"")}${fld("fa","Betrag (€)",f?cm(f.a):"")}${fld("fg","Gutschein (€)",f&&f.g?cm(f.g):"")}${paySel(f?f.pay:S.car.lp||"k")}</div><label for="fn">Notiz</label><input type="text" id="fn" value="${esc(f?.n)}"><p id="fs" style="margin-top:12px;font-weight:600"></p><p class="neg" id="fe"></p><div class="acts">${f?`<button class="btn bad" id="cd">Löschen</button>`:""}${cancel}<button class="btn pri" id="ok">Speichern</button></div>`);
+ const get=()=>({id:f?.id||uid(),d:$("#fd").value,km:Math.round(num($("#fk").value.replace(/\./g,""))),l:num($("#fl2").value),a:parseAmount($("#fa").value),g:parseAmount($("#fg").value)||0,n:$("#fn").value.trim(),pay:$("#py").value});
  const up=()=>{const x=get();$("#fs").textContent=x.a!=null&&x.l>0?`${dec(x.a/100/x.l,3)} € je Liter, selbst bezahlt ${eur(own(x))}`:""};["fl2","fa","fg"].forEach(i=>$("#"+i).oninput=up);up();
  $("#ok").onclick=()=>{const x=get(),e=t=>$("#fe").textContent=t;if(!(x.a>0))return e("Trag den Betrag ein, z. B. 44,27.");if(x.g<0||x.g>x.a)return e("Der Gutschein kann nicht höher sein als der Betrag.");
-  if(x.km&&x.d){const bad=S.car.fu.some(y=>y.id!==x.id&&y.km&&y.d&&((y.d<x.d&&y.km>=x.km)||(y.d>x.d&&y.km<=x.km)));if(bad)return e("Der Kilometerstand passt nicht zu den anderen Tankfüllungen. Prüfe Stand und Datum.")}carSave("fu",x,"Tankfüllung gespeichert")()};
+  if(x.km&&x.d){const bad=S.car.fu.some(y=>y.id!==x.id&&y.km&&y.d&&((y.d<x.d&&y.km>=x.km)||(y.d>x.d&&y.km<=x.km)));if(bad)return e("Der Kilometerstand passt nicht zu den anderen Tankfüllungen. Prüfe Stand und Datum.")}if(!f)S.car.lp=x.pay;carSave("fu",x,"Tankfüllung gespeichert")()};
  carDel("fu",id)}
 function dCex(id){const o=S.car.ex.find(x=>x.id===id),cl=[...new Set([...CC,...S.car.ex.map(x=>x.c)])];
- sheet(`<h2>${o?"Ausgabe ändern":"Ausgabe eintragen"}</h2><label for="ct">Beschreibung</label><input type="text" id="ct" value="${esc(o?.t)}"><div ${G2}><div><label for="cc">Kategorie</label><select id="cc">${cl.map(x=>`<option ${x===(o?.c||"Werkstatt")?"selected":""}>${esc(x)}</option>`).join("")}</select></div><div><label for="cs">Status</label><select id="cs"><option value="b">bezahlt</option><option value="p" ${o?.s==="p"?"selected":""}>geplant</option></select></div>${fld("ca","Betrag (€)",cm(o?.a))}${fld("cda","Datum",o?o.d:todayIso(),DI)}</div><label for="cn">Notiz</label><input type="text" id="cn" value="${esc(o?.n)}"><p class="neg" id="ce" style="margin-top:8px"></p><div class="acts">${o?`<button class="btn bad" id="cd">Löschen</button>`:""}${cancel}<button class="btn pri" id="ok">Speichern</button></div>`);
+ sheet(`<h2>${o?"Ausgabe ändern":"Ausgabe eintragen"}</h2><label for="ct">Beschreibung</label><input type="text" id="ct" value="${esc(o?.t)}"><div ${G2}><div><label for="cc">Kategorie</label><select id="cc">${cl.map(x=>`<option ${x===(o?.c||"Werkstatt")?"selected":""}>${esc(x)}</option>`).join("")}</select></div><div><label for="cs">Status</label><select id="cs"><option value="b">bezahlt</option><option value="p" ${o?.s==="p"?"selected":""}>geplant</option></select></div>${fld("ca","Betrag (€)",cm(o?.a))}${fld("cda","Datum",o?o.d:todayIso(),DI)}</div>${paySel(o?o.pay:"")}<p class="sub" style="margin-top:4px">Bei Kreditkarte und Girokonto sucht die App die Abbuchung selbst, wenn das Datum stimmt.</p><label for="cn">Notiz</label><input type="text" id="cn" value="${esc(o?.n)}"><p class="neg" id="ce" style="margin-top:8px"></p><div class="acts">${o?`<button class="btn bad" id="cd">Löschen</button>`:""}${cancel}<button class="btn pri" id="ok">Speichern</button></div>`);
  $("#ok").onclick=()=>{const v=$("#ca").value.trim(),a=v?parseAmount(v):null,t=$("#ct").value.trim();if(!t){$("#ce").textContent="Trag eine Beschreibung ein.";return}if(v&&(a==null||a<0)){$("#ce").textContent="Diesen Betrag kann ich nicht lesen. Schreib ihn so: 130,50";return}
-  carSave("ex",{id:o?.id||uid(),d:$("#cda").value,c:$("#cc").value,t,a,s:$("#cs").value,n:$("#cn").value.trim()},"Ausgabe gespeichert")()};
+  carSave("ex",{id:o?.id||uid(),d:$("#cda").value,c:$("#cc").value,t,a,s:$("#cs").value,n:$("#cn").value.trim(),pay:$("#py").value},"Ausgabe gespeichert")()};
  carDel("ex",id)}
 function dFix(){const F=S.car.fix;sheet(`<h2>Laufende Kosten pro Jahr</h2>${fld("xv","Versicherung (€)",cm(F.v))}${fld("xs","Kfz-Steuer (€)",cm(F.s))}${fld("xo","Sonstige Fixkosten (€)",cm(F.o))}<p class="sub" style="margin-top:8px">Tanken rechnet die App selbst aus deinem Tankbuch aus.</p><div class="acts">${cancel}<button class="btn pri" id="ok">Speichern</button></div>`);
  $("#ok").onclick=async()=>{S.car.fix={v:parseAmount($("#xv").value)||0,s:parseAmount($("#xs").value)||0,o:parseAmount($("#xo").value)||0};dlg.close();if(await save())toast("Gespeichert");render()}}
@@ -738,11 +783,13 @@ function dTx(id){const t=data().tx.find(x=>x.id===id);if(!t)return;const bd=budg
  <label for="tc">Kategorie</label><select id="tc">${Object.keys(CATS).map(c=>`<option value="${c}" ${c===t.cat?"selected":""}>${esc(CATS[c][0])}</option>`).join("")}</select>
  ${isN(t.acc)?"":`<label class="chk"><input type="checkbox" id="all" checked>Für alle Buchungen von „${esc(t.lab.slice(0,40))}“ merken</label>`}
  ${skipNow!=null?`<label class="chk"><input type="checkbox" id="xb" ${skipNow?"checked":""}>Als Sonderposten getrennt zählen</label>`:""}
+ ${t.car||(t.k==="out"&&t.a<0)?`<label class="chk"><input type="checkbox" id="xc" ${t.car?"checked":""}>Gehört zum Autokauf</label>`:""}
  ${can?`<button class="link" id="mkc">Als Vertrag merken</button>`:""}
  <div class="acts">${cancel}<button class="btn pri" id="ok">Speichern</button></div>`);
  $("#ok").onclick=async()=>{const c=$("#tc").value,o=S.tx.find(x=>x.id===id),sg=t.a<0?"-":"+";
   if(c===t.cat);else if($("#all")?.checked){S.rules[t.key+sg]=c;S.tx.forEach(x=>{if(payKey(x)===t.key&&(x.a<0?"-":"+")===sg)delete x.c})}else o.c=c;
   if($("#xb")&&$("#xb").checked!==skipNow)o.x=skipNow?0:1;
+  if($("#xc")){if($("#xc").checked)o.car=1;else delete o.car}reset();
   dlg.close();if(await save())toast("Gespeichert");render()};
  if(can)$("#mkc").onclick=()=>{sheet(`<h2>Als Vertrag merken</h2><p>Wie oft bucht ${esc(t.lab)} ab?</p><label for="iv">Rhythmus</label><select id="iv">${IV.map(x=>`<option value="${x[0]}">${x[3]}</option>`).join("")}</select><div class="acts">${cancel}<button class="btn pri" id="ok2">Vertrag speichern</button></div>`);
   $("#ok2").onclick=async()=>{S.manual[gid]=+$("#iv").value;delete S.ignore[gid];dlg.close();if(await save())toast("Vertrag gespeichert");render()}}}
@@ -821,7 +868,7 @@ async function backup(){S.backup=todayIso();await save();const u=URL.createObjec
 document.addEventListener("click",async e=>{const b=e.target.closest("[data-act]");if(e.target===dlg)return dlg.close();if(!b)return;const d=b.dataset;
  switch(d.act){case"close":dlg.close();break;case"go":UI.noS=false;UI.fMon=UI.fCat=UI.fAcc=UI.q="";location.hash=d.to;break;case"import":pick("csv");break;case"restore":pick("json");break;
  case"demo":S=demoState();await save();UI.m=todayIso().slice(0,7);location.hash="start";render();break;case"reset-demo":S=freshState();await save();location.hash="start";render();break;
- case"tx":dTx(d.id);break;case"con":dCon(d.id);break;case"blist":dList(d.l,d.m||undefined);break;case"fixsign":{const n=S.tx.length,id=fixSigns();await save();render();if(id){dAcc(id);const x=n-S.tx.length;$("#hint").textContent=(x?`Korrigiert, ${x} doppelte Käufe entfernt. `:"Korrigiert. ")+"Prüfe jetzt den Stand: Was du auf der Karte noch schuldest, trägst du mit Minus ein, z. B. -120,50."}break}case"pos":dPos(d.id);break;case"pos-new":dTrade();break;case"px":updPrices();break;case"px-key":dKey();break;case"fuel":dFuel(d.id);break;case"cex":dCex(d.id);break;case"cfix":dFix();break;case"alls":UI.noS=false;render();break;case"acc":dAcc(d.id);break;case"acc-new":dAcc();break;case"backup":backup();break;
+ case"tx":dTx(d.id);break;case"con":dCon(d.id);break;case"blist":dList(d.l,d.m||undefined);break;case"fixsign":{const n=S.tx.length,id=fixSigns();await save();render();if(id){dAcc(id);const x=n-S.tx.length;$("#hint").textContent=(x?`Korrigiert, ${x} doppelte Käufe entfernt. `:"Korrigiert. ")+"Prüfe jetzt den Stand: Was du auf der Karte noch schuldest, trägst du mit Minus ein, z. B. -120,50."}break}case"pos":dPos(d.id);break;case"pos-new":dTrade();break;case"px":updPrices();break;case"px-key":dKey();break;case"fuel":dFuel(d.id);break;case"cex":dCex(d.id);break;case"cfix":dFix();break;case"clink":dCarLink();break;case"alls":UI.noS=false;render();break;case"acc":dAcc(d.id);break;case"acc-new":dAcc();break;case"backup":backup();break;
  case"mon":UI.m=shiftM(UI.m,+d.n);render();break;case"setm":UI.m=d.m;render();scrollTo(0,0);break;case"cat":UI.fCat=d.c;UI.fMon=UI.m;UI.fAcc=UI.q="";UI.noS=true;location.hash="buchungen";break;
  case"more":UI.lim+=200;$("#txl").innerHTML=txList();break;
  case"wipe":ask("Alles löschen?","Alle Konten, Buchungen, Depot- und Autodaten werden von diesem Gerät gelöscht. Das lässt sich nur mit einem Backup rückgängig machen.","Alles löschen",async()=>{S=freshState();await save();render()})}});
