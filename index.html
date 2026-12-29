@@ -94,6 +94,7 @@ label.chk{display:flex!important;gap:10px;align-items:center;min-height:44px;fon
 .empty ol{margin:0;padding-left:1.3em;display:grid;gap:6px}
 #toast{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:11px 18px;border-radius:10px;max-width:92vw;width:max-content;z-index:20}
 #toast:empty{display:none}
+@media(max-width:379px){nav a{font-size:.68rem}}
 @media(min-width:840px){
  body{padding-left:108px}
  nav{inset:0 auto 0 0;width:108px;flex-direction:column;justify-content:center;border-top:0;border-right:1px solid var(--line)}
@@ -169,14 +170,14 @@ const freshState=()=>({v:1,demo:false,accs:[
  {id:"karte",type:"karte",name:"Kreditkarte",iban:"",bal:null,balD:""},
  {id:"spar",type:"spar",name:"Sparkonto",iban:"",bal:null,balD:""},
  {id:"depot",type:"depot",name:"Scalable Depot",iban:"",bal:null,balD:""}],
- tx:[],rules:{},ignore:{},manual:{},maps:{},backup:"",cb:{},big:20000,dep:{key:"",px:{},sh:{},sym:{},tr:[],upd:""}});
+ tx:[],rules:{},ignore:{},manual:{},maps:{},backup:"",cb:{},big:20000,car:{ex:[],fu:[],fix:{v:0,s:0,o:0}},dep:{key:"",px:{},sh:{},sym:{},tr:[],upd:""}});
 let S=freshState();
 const acc=id=>S.accs.find(a=>a.id===id);
 
 /* ---------- Speicher (IndexedDB, nur auf diesem Gerät) ---------- */
 const db=new Promise((ok,no)=>{try{const r=indexedDB.open("kassensturz",1);r.onupgradeneeded=()=>r.result.createObjectStore("s");r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)}catch(e){no(e)}});
 db.catch(()=>{});
-function fill(o){const s={...freshState(),...o,dep:{...freshState().dep,...o.dep}};for(const m of s.dep.man||[])s.dep.tr.push({id:uid(),ts:Date.now(),d:m.d,isin:m.isin,name:m.name,buy:true,n:m.n,pr:m.cost/100/m.n,a:m.cost});delete s.dep.man;return s}
+function fill(o){const s={...freshState(),...o,dep:{...freshState().dep,...o.dep},car:{...freshState().car,...o.car}};for(const m of s.dep.man||[])s.dep.tr.push({id:uid(),ts:Date.now(),d:m.d,isin:m.isin,name:m.name,buy:true,n:m.n,pr:m.cost/100/m.n,a:m.cost});delete s.dep.man;return s}
 async function load(){const d=await db;return new Promise((ok,no)=>{const r=d.transaction("s").objectStore("s").get("state");r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
 async function save(){reset();try{const d=await db;await new Promise((ok,no)=>{const t=d.transaction("s","readwrite");t.objectStore("s").put(JSON.parse(JSON.stringify(S)),"state");t.oncomplete=ok;t.onerror=()=>no(t.error);t.onabort=()=>no(t.error)});return true}
  catch(e){toast("Speichern hat nicht geklappt. Prüfe den freien Speicher und ob du im Inkognito-Modus bist.",8000);return false}}
@@ -244,7 +245,7 @@ function readRows(rows,hi,m){
   out.push({d,a,n:cl(g(r,"name")),p:pp,t:cl(g(r,"text")),i:g(r,"iban").replace(/\s/g,""),m:g(r,"mandate")?1:0,mr:cl(g(r,"mandate")),b:parseAmount(g(r,"balance")),own:g(r,"own").replace(/\s/g,""),cur:g(r,"currency")})}
  return{list:out,bad,scal}}
 /* Excel-Datei ohne Zusatzbibliothek lesen: ZIP entpacken, erstes Tabellenblatt auslesen */
-async function readXLSX(buf){
+async function readXLSX(buf,all){
  const v=new DataView(buf),u=new Uint8Array(buf);let e=buf.byteLength-22;while(e>=0&&v.getUint32(e,true)!==0x06054b50)e--;
  if(e<0)throw Error("kein ZIP");const files={};let o=v.getUint32(e+16,true);
  for(let i=v.getUint16(e+10,true);i>0;i--){const nl=v.getUint16(o+28,true);files[new TextDecoder().decode(u.subarray(o+46,o+46+nl))]={m:v.getUint16(o+10,true),s:v.getUint32(o+20,true),o:v.getUint32(o+42,true)};o+=46+nl+v.getUint16(o+30,true)+v.getUint16(o+32,true)}
@@ -252,11 +253,15 @@ async function readXLSX(buf){
   const t=f.m===0?new TextDecoder().decode(d):await new Response(new Blob([d]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();return new DOMParser().parseFromString(t,"application/xml")};
  const tx=n=>[...n.getElementsByTagNameNS("*","t")].map(x=>x.textContent).join("");
  const ss=await xml("xl/sharedStrings.xml"),str=ss?[...ss.getElementsByTagNameNS("*","si")].map(tx):[];
- const sh=await xml(Object.keys(files).filter(n=>/^xl\/worksheets\/[^/]+\.xml$/.test(n)).sort()[0]);
- return[...sh.getElementsByTagNameNS("*","row")].map(row=>{const r=[];for(const c of row.children){const ref=(c.getAttribute("r")||"").replace(/\d/g,"");let i=r.length;if(ref){i=0;for(const ch of ref)i=i*26+ch.charCodeAt(0)-64;i--}
+ const conv=sh=>[...sh.getElementsByTagNameNS("*","row")].map(row=>{const r=[];for(const c of row.children){const ref=(c.getAttribute("r")||"").replace(/\d/g,"");let i=r.length;if(ref){i=0;for(const ch of ref)i=i*26+ch.charCodeAt(0)-64;i--}
    const ty=c.getAttribute("t")||"n",val=c.getElementsByTagNameNS("*","v")[0]?.textContent??"";
    r[i]=(ty==="inlineStr"?tx(c):ty==="s"?str[+val]??"":ty==="n"&&val!==""?String(Math.round(Number(val)*1e6)/1e6):val).trim()}
-  return Array.from(r,x=>x??"")}).filter(r=>r.some(x=>x))}
+  return Array.from(r,x=>x??"")}).filter(r=>r.some(x=>x));
+ const wb=await xml("xl/workbook.xml"),rl=await xml("xl/_rels/workbook.xml.rels"),to={};for(const x of rl?.getElementsByTagNameNS("*","Relationship")||[])to[x.getAttribute("Id")]="xl/"+x.getAttribute("Target").replace(/^\/?(xl\/)?/,"");
+ const list=[...(wb?.getElementsByTagNameNS("*","sheet")||[])].map(x=>[x.getAttribute("name"),to[x.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships","id")]]).filter(x=>files[x[1]]);
+ if(!list.length)list.push(["",Object.keys(files).filter(n=>/^xl\/worksheets\/[^/]+\.xml$/.test(n)).sort()[0]]);
+ const out={};for(const[n,f]of all?list:list.slice(0,1))out[n]=conv(await xml(f));
+ return all?out:Object.values(out)[0]}
 /* Finanzguru-Export: alle Konten, Kategorien und Verträge in einer Datei */
 const FG_SUB={"Miete":"wohnen","Einrichtung":"wohnen","Bauen / Renovieren":"wohnen","Lebensmittel":"lebensmittel","Restaurants":"essen","Drogerie":"gesundheit","Aerztliche Behandlung":"gesundheit","Friseur":"gesundheit","Mobilfunk":"strom","Tanken":"auto","Auto":"auto","Bus & Bahn":"bahn","Sharing / Gemietet":"bahn","Fahrrad":"freizeit","Bekleidung":"shopping","Shopping":"shopping","Elektrohandel":"shopping","Geschenke":"shopping","Bildung":"bildung","Buecher & Zeitungen":"bildung","Cloud-Dienste":"abos","Prime-Mitgliedschaft":"abos","Musik & Podcasts":"abos","Serien & Filme":"abos","Gaming":"abos","In-App-Kaeufe":"abos","Mitgliedschaft":"freizeit","Sport":"freizeit","Sonstige Freizeitausgaben":"freizeit","Urlaub":"reisen","Kapitalertraege":"kapital","Bankgebuehren":"gebuehren","Steuern":"gebuehren","Bargeld":"bargeld"};
 const isFG=h=>h.includes("Referenzkonto")&&h.includes("Analyse-Hauptkategorie");
@@ -508,7 +513,7 @@ function demoState(today=todayIso()){
 
 /* ---------- Ansichten ---------- */
 const TABS=[["start","Übersicht",'<path d="M4 11.5 12 5l8 6.5V20h-5.5v-5h-5v5H4z"/>'],["buchungen","Buchungen",'<path d="M4 7h11M4 12h16M4 17h8"/>'],
- ["ausgaben","Ausgaben",'<path d="M5 20v-7M12 20V5M19 20v-10"/>'],["vertraege","Verträge",'<path d="M6 3.5h8l4 4V20.5H6zM9 11h6M9 15h6"/>'],["konten","Konten",'<path d="M3.5 7h17v11.5h-17zM3.5 11h17"/>']];
+ ["ausgaben","Ausgaben",'<path d="M5 20v-7M12 20V5M19 20v-10"/>'],["vertraege","Verträge",'<path d="M6 3.5h8l4 4V20.5H6zM9 11h6M9 15h6"/>'],["konten","Konten",'<path d="M3.5 7h17v11.5h-17zM3.5 11h17"/>'],["auto","Auto",'<path d="M4 16.5v-4l2-5.5h12l2 5.5v4zM4 12.5h16M6 16.5v2.5M18 16.5v2.5"/>']];
 const UI={m:todayIso().slice(0,7),q:"",fAcc:"",fCat:"",fMon:"",lim:120};
 const tab=()=>{const h=location.hash.slice(1);return h==="depot"||TABS.some(t=>t[0]===h)?h:"start"};
 const amt=(a,sign=true)=>`<span class="num ${a>0&&sign?"pos":""}">${a>0&&sign?"+":""}${eur(a)}</span>`;
@@ -656,6 +661,62 @@ function dTrade(pre){
   if(!g.b&&g.n>(P.find(x=>x.isin===i)?.n||0)+1e-6)return e("So viele Stück hast du nicht im Depot.");
   const sy=$("#ws").value.trim().toUpperCase();if(!$("#tw").value&&sy)S.dep.sym[i]=sy;
   S.dep.tr.push({id:uid(),ts:Date.now(),d,isin:i,name,buy:g.b,n:g.n,pr:g.pr,a:g.a});dlg.close();const ok=await save();render();if(ok)toast(g.b?"Kauf eingetragen":"Verkauf eingetragen");if(g.b&&S.dep.key&&!S.dep.px[i])updPrices(true)}}
+/* ---------- Auto ---------- */
+const CC=["Kauf","Reifen/Felgen","Werkstatt","Versicherung","Steuer","Reisen","Sonstiges"];
+const isCar=W=>!!(W["Ausgaben"]&&W["Tanken"]&&W["Tanken"].some(r=>r.includes("km-Stand")));
+function table(rows,key){const i=rows.findIndex(r=>r.includes(key));if(i<0)return[];const h=rows[i];return rows.slice(i+1).map(r=>Object.fromEntries(h.map((n,k)=>[n,r[k]??""])))}
+function readCar(W){
+ const ex=table(W["Ausgaben"],"Kategorie").filter(o=>o["Beschreibung"]||parseAmount(o["Betrag"])!=null).map(o=>({id:uid(),d:parseDate(o["Datum"])||"",c:o["Kategorie"]||"Sonstiges",t:o["Beschreibung"],a:parseAmount(o["Betrag"]),s:o["Status"]==="geplant"?"p":"b",n:o["Notiz"]}));
+ const fu=table(W["Tanken"],"km-Stand").filter(o=>parseAmount(o["Betrag"])!=null).map(o=>({id:uid(),d:parseDate(o["Datum"])||"",km:num(o["km-Stand"]),l:num(o["Liter"]),a:parseAmount(o["Betrag"]),g:o["Gutschein?"]==="1"?parseAmount(o["Gutschein-Betrag"])||0:0,n:o["Notiz"]}));
+ const fix={v:0,s:0,o:0},U=W["Übersicht"]||[],from=U.findIndex(r=>r[0]==="Laufende Kosten");if(from>-1)for(const r of U.slice(from+1,from+6)){const k={"Versicherung":"v","Kfz-Steuer":"s","Sonstige Fixkosten":"o"}[r[0]];if(k)fix[k]=parseAmount(r[1])||0}
+ return{ex,fu,fix}}
+function dCarImport(W){const c=readCar(W),had=S.car.ex.length+S.car.fu.length;if(!c.ex.length&&!c.fu.length)return fail("In der Auto-Tabelle stehen noch keine Einträge.");
+ sheet(`<h2>Auto-Kostenübersicht erkannt</h2><p>${c.ex.length} Ausgaben und ${c.fu.length} Tankfüllungen.</p>${had?`<p style="margin-top:10px"><strong class="neg">Die ${had} Auto-Einträge, die schon in der App sind, werden ersetzt.</strong></p>`:""}<div class="acts">${cancel}<button class="btn pri" id="ok">${had?"Ersetzen":"Importieren"}</button></div>`);
+ $("#ok").onclick=async()=>{if(S.demo){S=freshState();reset()}S.car=c;dlg.close();const ok=await save();location.hash="auto";render();if(ok)toast("Autokosten importiert")}}
+const own=f=>f.a-f.g;
+/* Verbrauch wie in der Excel: Liter je Füllung geteilt durch die Kilometer seit der vorigen */
+function carStats(){
+ const fu=[...S.car.fu],km=fu.filter(f=>f.km>0).sort((a,b)=>a.km-b.km),dist={};let L=0,K=0;km.forEach((f,i)=>{if(i){const k=f.km-km[i-1].km;dist[f.id]=k;if(k>0&&f.l>0){L+=f.l;K+=k}}});
+ const wl=fu.filter(f=>f.l>0),lit=wl.reduce((s,f)=>s+f.l,0),price=lit?wl.reduce((s,f)=>s+f.a,0)/100/lit:0,cons=K?L/K*100:0,fuel=fu.reduce((s,f)=>s+own(f),0);
+ const paid=S.car.ex.filter(e=>e.s==="b"),plan=S.car.ex.filter(e=>e.s==="p"),cat={};paid.forEach(e=>cat[e.c]=(cat[e.c]||0)+(e.a||0));if(fuel)cat["Tanken"]=(cat["Tanken"]||0)+fuel;
+ const first=fu.map(f=>f.d).filter(Boolean).sort()[0],mon=first?Math.max(1,days(first,todayIso())/30.44):1;
+ return{dist,cons,price,fuel,lit,K,cat,paid:Object.values(cat).reduce((s,x)=>s+x,0),plan:plan.reduce((s,e)=>s+(e.a||0),0),open:S.car.ex.filter(e=>e.a==null).length,fuelM:fuel/mon,lastKm:km.at(-1)?.km||0}}
+const dOr=d=>d?dShort(d)+d.slice(2,4):"ohne Datum";
+const dec=(x,n)=>x.toLocaleString("de-DE",{minimumFractionDigits:n,maximumFractionDigits:n});
+function vAuto(){
+ const c=S.car,st=carStats();let h=head("Auto",`<button class="btn" data-act="import">Excel importieren</button>`)+(S.demo?notes():"");
+ if(!c.ex.length&&!c.fu.length)return h+`<div class="empty"><h2>Noch keine Autokosten</h2><p>Importiere deine Excel „Kostenübersicht Auto“ oder trag die erste Tankfüllung ein.</p><div class="acts" style="margin:0">${impBtn}<button class="btn" data-act="fuel">Tankfüllung eintragen</button><button class="btn" data-act="cex">Ausgabe eintragen</button></div></div>`;
+ const cs=Object.entries(st.cat).filter(x=>x[1]).sort((a,b)=>b[1]-a[1]),mx=Math.max(1,...cs.map(x=>x[1]));
+ const fu=[...c.fu].sort((a,b)=>(b.d||"0").localeCompare(a.d||"0")||b.km-a.km),ex=[...c.ex].sort((a,b)=>(a.s===b.s?0:a.s==="p"?-1:1)||(b.d||"0").localeCompare(a.d||"0"));
+ const L=(t,y,m)=>`<tr><td>${t}</td><td class="r num">${eur(y)}</td><td class="r num">${eur(m)}</td></tr>`,F=c.fix,fy=F.v+F.s+F.o;
+ const mo={};c.fu.forEach(f=>{if(f.d){const k=f.d.slice(0,7);(mo[k]??=[0,0])[0]+=own(f)}});c.ex.forEach(e=>{if(e.d&&e.s==="b"&&e.a){const k=e.d.slice(0,7);(mo[k]??=[0,0])[1]+=e.a}});const ms=Object.keys(mo).sort().reverse().slice(0,12),nod=c.ex.some(e=>!e.d&&e.a&&e.s==="b")||c.fu.some(f=>!f.d);
+ return h+`<section class="hero"><h2>Bisher bezahlt</h2><div class="big num">${eur(st.paid)}</div><p class="sub">${st.plan?`Geplant sind noch ${eur(st.plan)}. `:""}${st.open?`Bei ${st.open===1?"einem Posten":st.open+" Posten"} fehlt der Betrag.`:""}</p>
+ <div class="acts" style="margin:14px 0 12px"><button class="btn pri" data-act="fuel">Tankfüllung eintragen</button><button class="btn" data-act="cex">Ausgabe eintragen</button></div></section>
+ <div class="trio"><div><div class="sub">Verbrauch auf 100 km</div><div class="v num">${st.cons?dec(st.cons,1)+" l":"–"}</div></div><div><div class="sub">Preis je Liter</div><div class="v num">${st.price?dec(st.price,2)+" €":"–"}</div></div><div><div class="sub">Sprit für 100 km</div><div class="v num">${st.cons&&st.price?dec(st.cons*st.price,2)+" €":"–"}</div></div></div>
+ <div class="cols"><section><h2 style="margin-bottom:6px">Wofür</h2>${cs.map(([k,x])=>`<div class="cat"><span class="l"><span>${esc(k)}</span><span class="num">${eur(x)}</span></span><span class="bar" style="display:block"><i style="width:${x/mx*100}%"></i></span></div>`).join("")}</section>
+ <section><div class="sec-h"><h2>Laufende Kosten</h2><button class="link" data-act="cfix">Ändern</button></div><table><tr><th></th><th class="r">pro Jahr</th><th class="r">pro Monat</th></tr>${L("Versicherung",F.v,F.v/12)}${L("Kfz-Steuer",F.s,F.s/12)}${F.o?L("Sonstiges",F.o,F.o/12):""}${L("Tanken, Schnitt",st.fuelM*12,st.fuelM)}<tr><td><b>Zusammen</b></td><td class="r num"><b>${eur(fy+st.fuelM*12)}</b></td><td class="r num"><b>${eur(fy/12+st.fuelM)}</b></td></tr></table></section>
+ <section><div class="sec-h"><h2>Tankbuch</h2>${st.lastKm?`<span class="sub">zuletzt ${nf(st.lastKm)} km</span>`:""}</div><ul class="list">${fu.map(f=>{const k=st.dist[f.id];return`<li><button class="row" data-act="fuel" data-id="${esc(f.id)}"><span class="a"><span class="t" style="display:block">${f.l?dec(f.l,2)+" l"+(f.a?" zu "+dec(f.a/100/f.l,2)+" €":""):esc(f.n||"Tankfüllung")}</span><span class="sub" style="display:block">${dOr(f.d)}${k>0&&f.l?`, ${nf(k)} km, ${dec(f.l/k*100,1)} l/100 km`:""}${f.g?`, Gutschein ${eur(f.g)}`:""}</span></span><span class="num">${eur(own(f))}</span></button></li>`}).join("")}</ul></section>
+ <section><div class="sec-h"><h2>Ausgaben</h2></div><ul class="list">${ex.map(e=>`<li><button class="row" data-act="cex" data-id="${esc(e.id)}"><span class="a"><span class="t" style="display:block">${esc(e.t||e.c)}</span><span class="sub" style="display:block">${e.s==="p"?"geplant, ":""}${esc(e.c)}, ${dOr(e.d)}</span></span>${e.a!=null?`<span class="num">${eur(e.a)}</span>`:`<span style="color:var(--acc);font-weight:600">Betrag eintragen</span>`}</button></li>`).join("")}</ul></section>
+ ${ms.length?`<section><h2 style="margin-bottom:6px">Kosten pro Monat</h2><table><tr><th>Monat</th><th class="r">Tanken</th><th class="r">Sonstiges</th><th class="r">Summe</th></tr>${ms.map(k=>`<tr><td>${mName(k,false).slice(0,3)} ${k.slice(2,4)}</td><td class="r num">${eur(mo[k][0])}</td><td class="r num">${eur(mo[k][1])}</td><td class="r num">${eur(mo[k][0]+mo[k][1])}</td></tr>`).join("")}</table>${nod?`<p class="sub" style="margin-top:8px">Einträge ohne Datum fehlen in dieser Tabelle. Tippe sie an und trag das Datum nach.</p>`:""}</section>`:""}</div>
+ <p class="sub" style="margin-top:20px">Dieser Bereich ist eine eigene Übersicht. Er ändert nichts an deinem Monatsbudget, denn die Zahlungen kommen dort schon über Konto und Karte an.</p>`}
+const fld=(id,l,v,x="")=>`<div><label for="${id}">${l}</label><input id="${id}" value="${esc(v)}" ${x||'type="text" inputmode="decimal"'}></div>`,G2='style="display:grid;grid-template-columns:1fr 1fr;gap:0 10px"',DI=`type="date" max="2099-12-31" style="width:100%;min-height:46px;border:1px solid var(--line);border-radius:10px;background:var(--sf);padding:8px 12px"`,cm=a=>a==null?"":(a/100).toFixed(2).replace(".",",");
+function carSave(list,o,msg){return async()=>{const i=S.car[list].findIndex(x=>x.id===o.id);if(i>-1)S.car[list][i]=o;else S.car[list].push(o);dlg.close();if(await save())toast(msg);render()}}
+const carDel=(list,id)=>{const b=$("#cd");if(b)b.onclick=async()=>{S.car[list]=S.car[list].filter(x=>x.id!==id);dlg.close();if(await save())toast("Eintrag gelöscht");render()}};
+function dFuel(id){const f=S.car.fu.find(x=>x.id===id),st=carStats(),nk=x=>x?String(x).replace(".",","):"";
+ sheet(`<h2>${f?"Tankfüllung ändern":"Tankfüllung eintragen"}</h2><div ${G2}>${fld("fd","Datum",f?f.d:todayIso(),DI)}${fld("fk","Kilometerstand",f?nk(f.km):"",`type="text" inputmode="numeric" placeholder="${st.lastKm?"zuletzt "+st.lastKm:""}"`)}${fld("fl2","Liter",f?nk(f.l):"")}${fld("fa","Betrag (€)",f?cm(f.a):"")}${fld("fg","Gutschein (€)",f&&f.g?cm(f.g):"")}${fld("fn","Notiz",f?f.n:"",'type="text"')}</div><p id="fs" style="margin-top:12px;font-weight:600"></p><p class="neg" id="fe"></p><div class="acts">${f?`<button class="btn bad" id="cd">Löschen</button>`:""}${cancel}<button class="btn pri" id="ok">Speichern</button></div>`);
+ const get=()=>({id:f?.id||uid(),d:$("#fd").value,km:Math.round(num($("#fk").value.replace(/\./g,""))),l:num($("#fl2").value),a:parseAmount($("#fa").value),g:parseAmount($("#fg").value)||0,n:$("#fn").value.trim()});
+ const up=()=>{const x=get();$("#fs").textContent=x.a!=null&&x.l>0?`${dec(x.a/100/x.l,3)} € je Liter, selbst bezahlt ${eur(own(x))}`:""};["fl2","fa","fg"].forEach(i=>$("#"+i).oninput=up);up();
+ $("#ok").onclick=()=>{const x=get(),e=t=>$("#fe").textContent=t;if(!(x.a>0))return e("Trag den Betrag ein, z. B. 44,27.");if(x.g<0||x.g>x.a)return e("Der Gutschein kann nicht höher sein als der Betrag.");
+  if(x.km&&x.d){const bad=S.car.fu.some(y=>y.id!==x.id&&y.km&&y.d&&((y.d<x.d&&y.km>=x.km)||(y.d>x.d&&y.km<=x.km)));if(bad)return e("Der Kilometerstand passt nicht zu den anderen Tankfüllungen. Prüfe Stand und Datum.")}carSave("fu",x,"Tankfüllung gespeichert")()};
+ carDel("fu",id)}
+function dCex(id){const o=S.car.ex.find(x=>x.id===id),cl=[...new Set([...CC,...S.car.ex.map(x=>x.c)])];
+ sheet(`<h2>${o?"Ausgabe ändern":"Ausgabe eintragen"}</h2><label for="ct">Beschreibung</label><input type="text" id="ct" value="${esc(o?.t)}"><div ${G2}><div><label for="cc">Kategorie</label><select id="cc">${cl.map(x=>`<option ${x===(o?.c||"Werkstatt")?"selected":""}>${esc(x)}</option>`).join("")}</select></div><div><label for="cs">Status</label><select id="cs"><option value="b">bezahlt</option><option value="p" ${o?.s==="p"?"selected":""}>geplant</option></select></div>${fld("ca","Betrag (€)",cm(o?.a))}${fld("cda","Datum",o?o.d:todayIso(),DI)}</div><label for="cn">Notiz</label><input type="text" id="cn" value="${esc(o?.n)}"><p class="neg" id="ce" style="margin-top:8px"></p><div class="acts">${o?`<button class="btn bad" id="cd">Löschen</button>`:""}${cancel}<button class="btn pri" id="ok">Speichern</button></div>`);
+ $("#ok").onclick=()=>{const v=$("#ca").value.trim(),a=v?parseAmount(v):null,t=$("#ct").value.trim();if(!t){$("#ce").textContent="Trag eine Beschreibung ein.";return}if(v&&(a==null||a<0)){$("#ce").textContent="Diesen Betrag kann ich nicht lesen. Schreib ihn so: 130,50";return}
+  carSave("ex",{id:o?.id||uid(),d:$("#cda").value,c:$("#cc").value,t,a,s:$("#cs").value,n:$("#cn").value.trim()},"Ausgabe gespeichert")()};
+ carDel("ex",id)}
+function dFix(){const F=S.car.fix;sheet(`<h2>Laufende Kosten pro Jahr</h2>${fld("xv","Versicherung (€)",cm(F.v))}${fld("xs","Kfz-Steuer (€)",cm(F.s))}${fld("xo","Sonstige Fixkosten (€)",cm(F.o))}<p class="sub" style="margin-top:8px">Tanken rechnet die App selbst aus deinem Tankbuch aus.</p><div class="acts">${cancel}<button class="btn pri" id="ok">Speichern</button></div>`);
+ $("#ok").onclick=async()=>{S.car.fix={v:parseAmount($("#xv").value)||0,s:parseAmount($("#xs").value)||0,o:parseAmount($("#xo").value)||0};dlg.close();if(await save())toast("Gespeichert");render()}}
+
 function dKey(){sheet(`<h2>Aktuelle Kurse einrichten</h2><p>Die Kurse kommen vom kostenlosen Dienst Alpha Vantage. Dafür brauchst du einmal einen eigenen Schlüssel.</p><ol style="padding-left:1.3em"><li>Öffne <a href="https://www.alphavantage.co/support/#api-key" target="_blank" rel="noopener" style="color:var(--acc)">alphavantage.co</a> und fordere einen kostenlosen Schlüssel an.</li><li>Kopiere ihn hier hinein.</li></ol><label for="kk">Schlüssel</label><input type="text" id="kk" autocomplete="off" value="${esc(S.dep.key)}"><p class="sub" style="margin-top:8px">Der Dienst erfährt, welche Wertpapiere abgefragt werden, aber keine Stückzahlen, Beträge oder Buchungen.</p><div class="acts">${cancel}<button class="btn pri" id="ok">Speichern</button></div>`);
  $("#ok").onclick=async()=>{S.dep.key=$("#kk").value.trim().replace(/[^A-Za-z0-9]/g,"");dlg.close();await save();render();if(S.dep.key)updPrices()}}
 document.addEventListener("pointermove",lcMove);document.addEventListener("pointerdown",lcMove);
@@ -664,7 +725,7 @@ function lcMove(e){const c=e.target.closest?.("#lc");if(!c)return;const L=depotL
 function render(){
  const t=tab();syncDepot();
  $("#nav").innerHTML=TABS.map(([id,l,p])=>`<a href="#${id}" ${id===(t==="depot"?"konten":t)?'aria-current="page"':""}><svg viewBox="0 0 24 24" aria-hidden="true">${p}</svg>${l}</a>`).join("");
- $("#view").innerHTML=!S.tx.length&&t!=="konten"&&t!=="depot"?emptyView():{start:vStart,buchungen:vBuch,ausgaben:vAus,vertraege:vCon,konten:vKon,depot:vDepot}[t]()}
+ $("#view").innerHTML=!S.tx.length&&t!=="konten"&&t!=="depot"&&t!=="auto"?emptyView():{start:vStart,buchungen:vBuch,ausgaben:vAus,vertraege:vCon,konten:vKon,depot:vDepot,auto:vAuto}[t]()}
 let tt;function toast(m,ms=3500){$("#toast").textContent=m;clearTimeout(tt);tt=setTimeout(()=>$("#toast").textContent="",ms)}
 const dlg=$("#dlg");
 function sheet(h){dlg.innerHTML=h;if(!dlg.open)dlg.showModal();dlg.scrollTop=0}
@@ -717,7 +778,8 @@ $("#file").onchange=async e=>{const f=e.target.files[0];if(!f)return;
   const buf=await f.arrayBuffer(),u=new Uint8Array(buf.slice(0,4));
   if(u[0]===0x25&&u[1]===0x50)return fail("Das ist eine PDF. Wähle im Online-Banking beim Export das Format CSV.");
   if(u[0]===0xd0&&u[1]===0xcf)return fail("Das ist eine alte Excel-Datei (.xls). Speichere sie in Excel als .xlsx oder CSV.");
-  const rows=u[0]===0x50&&u[1]===0x4b?await readXLSX(buf):parseCSV(decode(buf));if(rows.length&&isFG(rows[0]))return dFG(rows);
+  const zip=u[0]===0x50&&u[1]===0x4b;if(zip){const W=await readXLSX(buf,true);if(isCar(W))return dCarImport(W)}
+  const rows=zip?await readXLSX(buf):parseCSV(decode(buf));if(rows.length&&isFG(rows[0]))return dFG(rows);
   const hi=findHeader(rows);if(rows.length<2)return fail("In der Datei stehen keine Umsätze. Prüfe den Zeitraum beim Export.");
   const sig=rows[hi].join("|"),m=S.maps[sig]||autoMap(rows[hi]);
   mapOk(m)?dImport(rows,hi,m,sig,f.name):dMap(rows,hi,m,sig,f.name)}
@@ -750,7 +812,7 @@ function dImport(rows,hi,m,sig,fn){
  $("#ok").onclick=async()=>{const n=applyImport($("#ia").value,cur());dlg.close();const ok=await save();navigator.storage?.persist?.().catch(()=>{});UI.m=todayIso().slice(0,7);render();if(ok)toast(n===1?"1 Buchung importiert":n+" Buchungen importiert")}}
 function restore(txt){let o;try{o=JSON.parse(txt)}catch(e){}
  const okS=o&&o.v===1&&Array.isArray(o.accs)&&Array.isArray(o.tx)&&o.accs.every(a=>a&&TYPES[a.type]&&/^\w+$/.test(a.id))&&o.tx.every(t=>t&&/^\w+$/.test(t.id)&&parseDate(t.d)===t.d&&Number.isFinite(t.a));
- if(!okS||(o.dep&&(typeof o.dep!=="object"||!Object.values(o.dep.px||{}).every(Array.isArray)||!(o.dep.tr||[]).every(t=>t&&/^\w+$/.test(t.id)&&parseDate(t.d)===t.d&&t.n>0&&Number.isFinite(t.a)))))return fail("Das ist kein Backup dieser App. Die Datei heißt normalerweise kassensturz-backup und endet auf .json.");
+ if(!okS||(o.car&&!([...(o.car.ex||[]),...(o.car.fu||[])].every(x=>x&&/^\w+$/.test(x.id)&&(!x.d||parseDate(x.d)===x.d)&&(x.a==null||Number.isFinite(x.a)))))||(o.dep&&(typeof o.dep!=="object"||!Object.values(o.dep.px||{}).every(Array.isArray)||!(o.dep.tr||[]).every(t=>t&&/^\w+$/.test(t.id)&&parseDate(t.d)===t.d&&t.n>0&&Number.isFinite(t.a)))))return fail("Das ist kein Backup dieser App. Die Datei heißt normalerweise kassensturz-backup und endet auf .json.");
  const go=async()=>{S=fill(o);reset();if(await save())toast("Backup geladen");render()};
  S.tx.length&&!S.demo?ask("Backup laden?",`Die ${S.tx.length} Buchungen auf diesem Gerät werden durch ${o.tx.length} Buchungen aus dem Backup ersetzt.`,"Ersetzen",go):go()}
 async function backup(){S.backup=todayIso();await save();const u=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:"application/json"})),a=document.createElement("a");a.href=u;a.download="kassensturz-backup-"+todayIso()+".json";a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);toast("Backup liegt in deinen Downloads");render()}
@@ -759,10 +821,10 @@ async function backup(){S.backup=todayIso();await save();const u=URL.createObjec
 document.addEventListener("click",async e=>{const b=e.target.closest("[data-act]");if(e.target===dlg)return dlg.close();if(!b)return;const d=b.dataset;
  switch(d.act){case"close":dlg.close();break;case"go":UI.noS=false;UI.fMon=UI.fCat=UI.fAcc=UI.q="";location.hash=d.to;break;case"import":pick("csv");break;case"restore":pick("json");break;
  case"demo":S=demoState();await save();UI.m=todayIso().slice(0,7);location.hash="start";render();break;case"reset-demo":S=freshState();await save();location.hash="start";render();break;
- case"tx":dTx(d.id);break;case"con":dCon(d.id);break;case"blist":dList(d.l,d.m||undefined);break;case"fixsign":{const n=S.tx.length,id=fixSigns();await save();render();if(id){dAcc(id);const x=n-S.tx.length;$("#hint").textContent=(x?`Korrigiert, ${x} doppelte Käufe entfernt. `:"Korrigiert. ")+"Prüfe jetzt den Stand: Was du auf der Karte noch schuldest, trägst du mit Minus ein, z. B. -120,50."}break}case"pos":dPos(d.id);break;case"pos-new":dTrade();break;case"px":updPrices();break;case"px-key":dKey();break;case"alls":UI.noS=false;render();break;case"acc":dAcc(d.id);break;case"acc-new":dAcc();break;case"backup":backup();break;
+ case"tx":dTx(d.id);break;case"con":dCon(d.id);break;case"blist":dList(d.l,d.m||undefined);break;case"fixsign":{const n=S.tx.length,id=fixSigns();await save();render();if(id){dAcc(id);const x=n-S.tx.length;$("#hint").textContent=(x?`Korrigiert, ${x} doppelte Käufe entfernt. `:"Korrigiert. ")+"Prüfe jetzt den Stand: Was du auf der Karte noch schuldest, trägst du mit Minus ein, z. B. -120,50."}break}case"pos":dPos(d.id);break;case"pos-new":dTrade();break;case"px":updPrices();break;case"px-key":dKey();break;case"fuel":dFuel(d.id);break;case"cex":dCex(d.id);break;case"cfix":dFix();break;case"alls":UI.noS=false;render();break;case"acc":dAcc(d.id);break;case"acc-new":dAcc();break;case"backup":backup();break;
  case"mon":UI.m=shiftM(UI.m,+d.n);render();break;case"setm":UI.m=d.m;render();scrollTo(0,0);break;case"cat":UI.fCat=d.c;UI.fMon=UI.m;UI.fAcc=UI.q="";UI.noS=true;location.hash="buchungen";break;
  case"more":UI.lim+=200;$("#txl").innerHTML=txList();break;
- case"wipe":ask("Alles löschen?","Alle Konten, Buchungen und Einstellungen werden von diesem Gerät gelöscht. Das lässt sich nur mit einem Backup rückgängig machen.","Alles löschen",async()=>{S=freshState();await save();render()})}});
+ case"wipe":ask("Alles löschen?","Alle Konten, Buchungen, Depot- und Autodaten werden von diesem Gerät gelöscht. Das lässt sich nur mit einem Backup rückgängig machen.","Alles löschen",async()=>{S=freshState();await save();render()})}});
 document.addEventListener("input",e=>{const id=e.target.id;if(["q","fMon","fCat","fAcc"].includes(id)){UI[id]=e.target.value;if(id==="fMon")UI.noS=false;UI.lim=120;$("#txl").innerHTML=txList()}});
 addEventListener("hashchange",()=>{render();scrollTo(0,0)});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!dlg.open&&document.activeElement?.id!=="q"){reset();render();autoPrices()}});
