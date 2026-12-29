@@ -169,7 +169,7 @@ const freshState=()=>({v:1,demo:false,accs:[
  {id:"karte",type:"karte",name:"Kreditkarte",iban:"",bal:null,balD:""},
  {id:"spar",type:"spar",name:"Sparkonto",iban:"",bal:null,balD:""},
  {id:"depot",type:"depot",name:"Scalable Depot",iban:"",bal:null,balD:""}],
- tx:[],rules:{},ignore:{},manual:{},maps:{},backup:""});
+ tx:[],rules:{},ignore:{},manual:{},maps:{},backup:"",cb:{},big:20000});
 let S=freshState();
 const acc=id=>S.accs.find(a=>a.id===id);
 
@@ -294,7 +294,7 @@ function newOnes(accId,list){
  let rest=list.filter(t=>{if(t.bid&&bids.has(t.bid))return false;const e=(have[txKey(t)]||[]).find(x=>!used.has(x));if(e){used.add(e);return false}return true});
  // Bank und Finanzguru schreiben Texte verschieden: gleicher Betrag, höchstens 3 Tage Abstand
  const by={};old.forEach(t=>(by[t.a]??=[]).push(t));
- for(const tol of[0,3])rest=rest.filter(t=>{const e=(by[t.a]||[]).find(x=>!used.has(x)&&(x.src||"")!==(t.src||"")&&Math.abs(days(x.d,t.d))<=tol);if(e){used.add(e);return false}return true});
+ for(const tol of[0,3,...(acc(accId).type==="karte"?[6]:[])])rest=rest.filter(t=>{const e=(by[t.a]||[]).find(x=>!used.has(x)&&(x.src||"")!==(t.src||"")&&Math.abs(days(x.d,t.d))<=tol);if(e){used.add(e);return false}return true});
  return rest}
 function applyImport(accId,list){
  const a=acc(accId),add=newOnes(accId,list);
@@ -379,13 +379,36 @@ function openDues(today=todayIso()){
  for(const c of data().contracts){if(!c.active)continue;let d=c.next,i=1;
   while(d<=end&&i<40){r.push({...c,due:d});i++;d=addMonths(c.lastD,c.months*i)}}
  return r.sort((a,b)=>a.due<b.due?-1:1)}
-function available(today=todayIso()){
- const gs=S.accs.filter(a=>a.type==="giro"&&a.bal!=null);if(!gs.length)return null;
- const giro=gs.reduce((s,a)=>s+a.bal,0),card=S.accs.filter(a=>a.type==="karte"&&a.bal<0).reduce((s,a)=>s-a.bal,0);
- const dues=openDues(today),con=dues.reduce((s,c)=>s+c.amount,0),end=monthEnd(today.slice(0,7));
- const left=days(today,end)+1,free=giro-card-con;
- const nx=addDays(end,10),soon=data().contracts.filter(c=>c.active&&c.next>end&&c.next<=nx).reduce((s,c)=>s+c.amount,0);
- return{giro,card,con,dues,free,left,soon,nx,perDay:free>0?Math.floor(free/left):0,stand:gs.map(a=>a.balD).sort()[0]}}
+/* Monatsbudget: feste Einnahmen - monatliche Verträge - laufende Ausgaben */
+const SOURCES=[["BAföG",/baf(ö|oe|o)g|bundesausbild/,1],["Minijob",/bezüge|bezuege|\blohn|gehalt/,1],["Kindergeld",/kindergeld/,0]];
+const SPECIAL=/semesterbeitrag|(kfz|auto).{0,3}(steuer|versicherung)/;
+const inBud=c=>S.cb[c.id]??c.months===1;
+/* Geld, das ab dem 25. kommt, ist für den nächsten Monat gedacht */
+const payMonth=(t,late)=>late&&+t.d.slice(8)>=25?shiftM(t.d.slice(0,7),1):t.d.slice(0,7);
+function income(m){
+ const tx=data().tx.filter(t=>t.a>0&&acc(t.acc)?.type==="giro"&&t.k!=="move"&&t.k!=="save"),res=[];
+ for(const[name,re,late]of SOURCES){
+  const l=tx.filter(t=>re.test((t.lab+" "+t.p+" "+t.t).toLowerCase()));if(!l.length)continue;
+  const now=l.filter(t=>payMonth(t,late)===m);
+  if(now.length){res.push({name,a:now.reduce((s,t)=>s+t.a,0),src:1});continue}
+  const lm=payMonth(l[0],late);if(lm<m&&lm>=shiftM(m,-2)){const x=l.filter(t=>payMonth(t,late)===lm);res.push({name,a:x.reduce((s,t)=>s+t.a,0),exp:true,src:1})}}
+ if(!res.length){const a=monthSum(m).in,b=monthSum(shiftM(m,-1)).in;if(a||b)res.push({name:"Einnahmen",a:a||b,exp:!a})}
+ return res}
+const isFixed=t=>SOURCES.some(([,re])=>re.test((t.lab+" "+t.p+" "+t.t).toLowerCase()))&&acc(t.acc)?.type==="giro";
+function budget(m=todayIso().slice(0,7),today=todayIso()){
+ const inc=income(m),cs=data().contracts,own={};cs.forEach(c=>c.ids.forEach(i=>own[i]=c));
+ // laufender Monat: alle monatlichen Verträge voll abziehen; vergangene Monate: was wirklich abgebucht wurde
+ const past=m<todayIso().slice(0,7),con=past?[]:cs.filter(c=>c.active&&inBud(c)),spent=[],skip=[],extra=[],paid={};
+ for(const t of data().tx){if(t.d.slice(0,7)!==m)continue;
+  if(t.k==="in"){if(inc.some(x=>x.src)&&!isFixed(t))extra.push(t);continue}
+  if(t.k!=="out")continue;const c=own[t.id];
+  if(c&&inBud(c)&&(past||c.active)){if(past)(paid[c.id]??={...c,months:1,amount:0}).amount-=t.a;continue}
+  if(t.a>0&&t.x==null&&["versicherung","gebuehren"].includes(t.cat)){skip.push(t);continue}
+  const auto=(c&&!inBud(c)&&c.months>1)||(t.a<0&&(-t.a>=S.big||SPECIAL.test((t.lab+" "+t.p).toLowerCase())||(/landesamt/i.test(t.lab)&&/pk-nr/i.test(t.p))));
+  ((t.x!=null?t.x:auto)?skip:spent).push(t)}
+ con.push(...Object.values(paid));
+ const sum=l=>l.reduce((s,x)=>s+x,0),I=sum(inc.map(x=>x.a)),C=sum(con.map(c=>c.amount/c.months)),A=-sum(spent.map(t=>t.a)),left=Math.max(1,days(today,monthEnd(m))+1),free=Math.round(I-C-A);
+ return{m,inc,con,spent,skip,I,C,A,skipSum:-sum(skip.map(t=>t.a)),extra,extraSum:sum(extra.map(t=>t.a)),free,left,perDay:free>0?Math.floor(free/left):0}}
 
 /* ---------- Beispieldaten (frei erfunden) ---------- */
 function demoState(today=todayIso()){
@@ -434,21 +457,23 @@ function emptyView(){return head("Kassensturz")+`<div class="empty"><h2>Noch kei
  <p class="sub">Deine Daten bleiben auf diesem Gerät. PIN und TAN braucht die App nicht.</p></div>`}
 
 function vStart(){
- const v=available(),m=todayIso().slice(0,7);let h=head("Übersicht",impBtn)+notes();
- if(!v)h+=`<div class="hero"><h2>Kontostand fehlt</h2><p style="margin:6px 0">Trag den Stand deines Girokontos ein, dann rechnet die App aus, was dir diesen Monat noch bleibt.</p><button class="link" data-act="acc" data-id="${S.accs.find(a=>a.type==="giro")?.id}">Kontostand eintragen</button></div>`;
- else{const tot=Math.max(v.giro,1),show=v.free>0&&v.giro>0,cardNull=S.accs.find(a=>a.type==="karte"&&a.bal==null);
+ const m=todayIso().slice(0,7),v=budget(m),giro=S.accs.find(a=>a.type==="giro");let h=head("Übersicht",impBtn)+notes();
+ if(!v.inc.length)h+=`<div class="hero"><h2>Noch keine Einnahmen gefunden</h2><p style="margin:6px 0 12px">Importiere die Umsätze deines Girokontos. Aus BAföG, Lohn und Kindergeld berechnet die App dein Monatsbudget.</p></div>`;
+ else{const kl=S.accs.filter(a=>a.type==="karte").map(a=>data().last[a.id]).filter(Boolean).sort().pop(),old=kl&&days(kl,todayIso())>7?kl:"",tot=Math.max(v.I,1),A=Math.max(0,v.A);
   h+=`<section class="hero"><h2>Noch verfügbar im ${mName(m,false)}</h2><div class="big num ${v.free<0?"neg":""}">${eur(v.free)}</div>
-  <p class="sub">${v.free>0?(v.left>1?`rund ${eur0(v.perDay)} pro Tag, noch ${v.left} Tage`:"heute ist der letzte Tag im Monat"):"Kreditkarte und Verträge sind höher als dein Kontostand."}</p>
-  ${show?`<div class="seg" aria-hidden="true"><i style="flex:${v.free/tot};background:var(--c1)" title="Noch verfügbar ${eur(v.free)}"></i>${v.con?`<i style="flex:${v.con/tot};background:var(--c2)" title="Offene Verträge ${eur(v.con)}"></i>`:""}${v.card?`<i style="flex:${v.card/tot};background:var(--c3)" title="Kreditkarte ${eur(v.card)}"></i>`:""}</div>`:`<div style="height:12px"></div>`}
-  <div class="led"><span></span><span>Girokonto <span class="sub">Stand ${dShort(v.stand)}</span></span><b class="num">${eur(v.giro)}</b></div>
-  <button class="led" data-act="go" data-to="vertraege"><span class="dot" style="background:var(--c2)"></span><span>Verträge, noch offen <span class="sub">${v.dues.length}</span></span><b class="num">${eur(-v.con)}</b></button>
-  ${cardNull?`<button class="led" data-act="acc" data-id="${cardNull.id}"><span class="dot" style="background:var(--c3)"></span><span>Kreditkarte</span><b style="color:var(--acc)">Stand eintragen</b></button>`:`<div class="led"><span class="dot" style="background:var(--c3)"></span><span>Kreditkarte, noch nicht abgebucht</span><b class="num">${eur(-v.card)}</b></div>`}
-  <div class="led sum"><span class="dot" style="background:var(--c1)"></span><b>Noch verfügbar</b><b class="num">${eur(v.free)}</b></div>${v.left<=7&&v.soon?`<p class="sub" style="padding:4px 0 12px">Bis ${dShort(v.nx)} kommen Verträge über ${eur(v.soon)} dazu.</p>`:""}</section>`}
- const s=monthSum(m),d=data();
+  <p class="sub">${v.free>0?(v.left>1?`rund ${eur0(v.perDay)} pro Tag, noch ${v.left} Tage`:"heute ist der letzte Tag im Monat"):"Du hast mehr ausgegeben, als dein Monatsbudget hergibt."}</p>
+  ${v.free>0?`<div class="seg" aria-hidden="true"><i style="flex:${v.free/tot};background:var(--c1)" title="Noch verfügbar ${eur(v.free)}"></i>${v.C?`<i style="flex:${v.C/tot};background:var(--c2)" title="Monatliche Verträge ${eur(v.C)}"></i>`:""}${A?`<i style="flex:${A/tot};background:var(--c3)" title="Ausgegeben ${eur(A)}"></i>`:""}</div>`:`<div style="height:12px"></div>`}
+  ${v.inc.map(x=>`<div class="led"><span></span><span>${x.name}${x.exp?` <span class="sub">erwartet</span>`:""}</span><b class="num">${eur(x.a)}</b></div>`).join("")}
+  <button class="led" data-act="blist" data-l="con"><span class="dot" style="background:var(--c2)"></span><span>Monatliche Verträge <span class="sub">${v.con.length}</span></span><b class="num">${eur(-v.C)}</b></button>
+  <button class="led" data-act="blist" data-l="spent"><span class="dot" style="background:var(--c3)"></span><span>Schon ausgegeben <span class="sub">${v.spent.length}</span>${old?`<span class="sub" style="display:block">Kreditkarte nur bis ${dShort(old)} erfasst</span>`:""}</span><b class="num">${eur(-v.A)}</b></button>
+  <div class="led sum"><span class="dot" style="background:var(--c1)"></span><b>Noch verfügbar</b><b class="num">${eur(v.free)}</b></div>
+  <button class="led" data-act="blist" data-l="skip"><span></span><span class="sub">Sonderposten, getrennt gezählt</span><span class="num sub">${eur(v.skipSum)}</span></button>
+  ${v.left<=7?(n=>`<p class="sub" style="padding:8px 0 12px;border-top:1px solid var(--line)">Im ${mName(n.m,false)} startest du nach Abzug der Verträge mit ${eur(n.I-n.C)}.</p>`)(budget(shiftM(m,1))):""}</section>`}
+ const s=monthSum(m),d=data(),dues=openDues();
  h+=`<div class="cols"><section><div class="sec-h"><h2>Letzte Buchungen</h2><button class="link" data-act="go" data-to="buchungen">Alle anzeigen</button></div><ul class="list">${d.tx.filter(t=>!["depot","cash"].includes(acc(t.acc)?.type)).slice(0,6).map(t=>txRow(t,1)).join("")}</ul></section>
- <section><div class="sec-h"><h2>Dieser Monat</h2><button class="link" data-act="go" data-to="ausgaben">Ausgaben ansehen</button></div><ul class="list">
- <li class="row"><span>Ausgegeben</span><b class="num">${eur(s.out)}</b></li><li class="row"><span>Eingenommen</span><b class="num">${eur(s.in)}</b></li><li class="row"><span>${s.save<0?"Aus Erspartem geholt":"Gespart"}</span><b class="num">${eur(Math.abs(s.save))}</b></li></ul>
- ${v&&v.dues.length?`<div class="sec-h" style="margin-top:14px"><h2>Als Nächstes fällig</h2></div><ul class="list">${v.dues.slice(0,4).map(conRow).join("")}</ul>`:""}</section></div>`;
+ <section><div class="sec-h"><h2>Alles in diesem Monat</h2><button class="link" data-act="go" data-to="ausgaben">Ausgaben ansehen</button></div><ul class="list">
+ ${giro?.bal!=null?`<li class="row"><span>Auf dem Girokonto <span class="sub">Stand ${dShort(giro.balD)}</span></span><b class="num">${eur(giro.bal)}</b></li>`:""}<li class="row"><span>Alle Ausgaben</span><b class="num">${eur(s.out)}</b></li><li class="row"><span>Eingenommen</span><b class="num">${eur(s.in)}</b></li><li class="row"><span>${s.save<0?"Vom Ersparten geholt":"Aufs Sparkonto oder Depot"}</span><b class="num">${eur(Math.abs(s.save))}</b></li></ul>
+ ${dues.length?`<div class="sec-h" style="margin-top:14px"><h2>Als Nächstes fällig</h2></div><ul class="list">${dues.slice(0,4).map(conRow).join("")}</ul>`:""}</section></div>`;
  return h}
 const conRow=c=>`<li><button class="row" data-act="con" data-id="${esc(c.id)}"><span class="a"><span class="t" style="display:block">${esc(c.name)}</span><span class="sub" style="display:block">${ivName(c.months)}, ${c.active?dueTxt(c.due||c.next):"zuletzt "+dLong(c.lastD)}</span></span><span class="num">${eur(c.amount)}</span></button></li>`;
 
@@ -460,31 +485,38 @@ function vBuch(){
  <select id="fAcc" aria-label="Konto">${o("","Alle Konten",UI.fAcc)}${S.accs.map(a=>o(a.id,a.name,UI.fAcc)).join("")}</select></div><div id="txl">${txList()}</div>`}
 function txList(){
  const q=UI.q.toLowerCase().trim();
- const f=data().tx.filter(t=>(!UI.fMon||t.d.startsWith(UI.fMon))&&(!UI.fCat||t.cat===UI.fCat)&&(!UI.fAcc||t.acc===UI.fAcc)&&(!q||(t.lab+" "+t.n+" "+t.p+" "+(t.g||"")+" "+(t.a/100).toFixed(2).replace(".",",")).toLowerCase().includes(q)));
+ const ns=UI.noS&&UI.fMon?new Set(budget(UI.fMon).skip.map(t=>t.id)):null;
+ const f=data().tx.filter(t=>(!ns||(t.k==="out"&&!ns.has(t.id)))&&(!UI.fMon||t.d.startsWith(UI.fMon))&&(!UI.fCat||t.cat===UI.fCat)&&(!UI.fAcc||t.acc===UI.fAcc)&&(!q||(t.lab+" "+t.n+" "+t.p+" "+(t.g||"")+" "+(t.a/100).toFixed(2).replace(".",",")).toLowerCase().includes(q)));
  if(!f.length)return`<p style="padding:24px 0">Keine Buchung passt zu dieser Auswahl.</p>`;
- let h=(q||UI.fMon||UI.fCat||UI.fAcc)?`<p class="sub" style="padding-top:12px">${f.length} Buchungen, Summe ${eur(f.reduce((s,t)=>s+t.a,0))}</p>`:"",day="";
+ let h=(q||UI.fMon||UI.fCat||UI.fAcc)?`<p class="sub" style="padding-top:12px">${f.length===1?"1 Buchung":f.length+" Buchungen"}, Summe ${eur(f.reduce((s,t)=>s+t.a,0))}${ns?`, ohne Sonderposten. <button class="link" style="padding:0;min-height:32px" data-act="alls">Mit anzeigen</button>`:""}</p>`:"",day="";
  for(const t of f.slice(0,UI.lim)){if(t.d!==day){if(day)h+="</ul>";day=t.d;h+=`<div class="day">${dt(day).toLocaleDateString("de-DE",{weekday:"long",day:"numeric",month:"long",year:day.slice(0,4)===todayIso().slice(0,4)?undefined:"numeric"})}</div><ul class="list">`}h+=txRow(t)}
  return h+"</ul>"+(f.length>UI.lim?`<button class="btn" style="margin-top:16px" data-act="more">Weitere anzeigen</button>`:"")}
 
+const sg=a=>`<b class="num ${a>0?"pos":a<0?"neg":""}">${a>0?"+":""}${eur(a)}</b>`;
 function vAus(){
- const m=UI.m,cur=todayIso().slice(0,7),s=monthSum(m),first=data().tx.at(-1).d.slice(0,7);
- const ms=Array.from({length:12},(_,i)=>shiftM(cur,i-11)).filter(x=>x>=first);const vals=ms.map(x=>Math.max(0,monthSum(x).out)),mx=Math.max(1,...vals);
- const cats=Object.entries(s.cats).filter(x=>x[1]!==0).sort((a,b)=>b[1]-a[1]),cm=Math.max(1,...cats.map(c=>c[1]));
- const pm=shiftM(m,-1),pd=pm+"-"+pad(Math.min(+todayIso().slice(8),+monthEnd(pm).slice(8))),prev=pm>=first?monthSum(pm,m===cur?pd:null).out:null;
- let cmp="";if(prev!=null){const df=s.out-prev;cmp=`<p style="margin-bottom:18px">${eur0(Math.abs(df))} ${df>0?"mehr":"weniger"} ausgegeben als im ${mName(pm,false)}${m===cur?" bis zum selben Tag":""}.</p>`}
+ const m=UI.m,cur=todayIso().slice(0,7),first=data().tx.at(-1).d.slice(0,7),v=budget(m),now=m===cur;
+ const ms=Array.from({length:12},(_,i)=>shiftM(cur,i-11)).filter(x=>x>=first),B=ms.map(x=>budget(x)),sp=b=>Math.max(0,b.skipSum),nm=b=>Math.max(0,monthSum(b.m).out-b.skipSum),mx=Math.max(1,...B.map(b=>nm(b)+sp(b)));
+ const sc={...monthSum(m).cats};v.skip.forEach(t=>sc[t.cat]+=t.a);
+ const cats=Object.entries(sc).filter(x=>Math.abs(x[1])>0).sort((a,b)=>b[1]-a[1]),cm=Math.max(1,...cats.map(c=>c[1]));
+ const S1=v.extraSum-v.skipSum,sl=[...v.skip,...v.extra].sort((a,b)=>Math.abs(b.a)-Math.abs(a.a)),bt=(l,t,a,n)=>`<button class="led" style="grid-template-columns:1fr auto" data-act="blist" data-l="${l}" data-m="${m}"><span>${t} <span class="sub">${n}</span></span><b class="num">${eur(a)}</b></button>`;
  return head("Ausgaben",`<div class="mon"><button class="btn" data-act="mon" data-n="-1" aria-label="Vorheriger Monat" ${m<=first?"disabled":""}>‹</button><strong>${mName(m)}</strong><button class="btn" data-act="mon" data-n="1" aria-label="Nächster Monat" ${m>=cur?"disabled":""}>›</button></div>`)+notes()+
- `<div class="trio"><div><div class="sub">Ausgaben</div><div class="v num">${eur0(s.out)}</div></div><div><div class="sub">Einnahmen</div><div class="v num">${eur0(s.in)}</div></div><div><div class="sub">${s.save<0?"Aus Erspartem":"Gespart"}</div><div class="v num">${eur0(Math.abs(s.save))}</div></div></div>${cmp}
- <div class="cols"><section><h2 style="margin-bottom:12px">Ausgaben pro Monat</h2><div class="chart">${ms.map((x,i)=>`<button data-act="setm" data-m="${x}" aria-pressed="${x===m}" aria-label="${mName(x)}: ${eur(vals[i])}" title="${mName(x)}: ${eur(vals[i])}"><span class="num">${eur0(vals[i])}</span><i style="height:${Math.max(1,vals[i]/mx*84)}%"></i></button>`).join("")}</div>
- <div class="xl" aria-hidden="true">${ms.map(x=>`<span>${mName(x,false).slice(0,3)}</span>`).join("")}</div>
- <details><summary>Als Tabelle anzeigen</summary><table><tr><th>Monat</th><th class="r">Ausgaben</th><th class="r">Einnahmen</th></tr>${[...ms].reverse().map(x=>{const y=monthSum(x);return`<tr><td>${mName(x)}</td><td class="r num">${eur(y.out)}</td><td class="r num">${eur(y.in)}</td></tr>`}).join("")}</table></details></section>
- <section><h2 style="margin-bottom:6px">Wofür</h2>${cats.length?cats.map(([c,v])=>`<button class="cat" data-act="cat" data-c="${c}"><span class="l"><span>${esc(CATS[c][0])}</span><span class="num">${eur(v)}</span></span><span class="bar" style="display:block"><i style="width:${Math.max(0,v/cm*100)}%"></i></span></button>`).join(""):"<p>In diesem Monat gibt es noch keine Ausgaben.</p>"}</section></div>`}
+ `<section class="hero"><h2>${v.free<0?"Mehr ausgegeben als geplant":now?"Bisher gespart":"Gespart"}</h2><div class="big num ${v.free<0?"neg":"pos"}">${eur(Math.abs(v.free))}</div><p class="sub" style="margin-bottom:14px">${v.free<0?"So viel lag über deinem Monatsbudget, Sonderposten nicht mitgezählt.":"Vom Monatsbudget übrig, Sonderposten nicht mitgezählt."}</p>
+ <div class="led" style="grid-template-columns:1fr auto"><span>Feste Einnahmen</span><b class="num">${eur(v.I)}</b></div>${bt("con","Monatliche Verträge",-v.C,v.con.length)}${bt("spent","Laufende Ausgaben",-v.A,v.spent.length)}
+ <div class="led sum" style="grid-template-columns:1fr auto"><b>${v.free<0?"Überzogen":"Übrig"}</b>${sg(v.free)}</div></section>
+ <div class="cols"><section><div class="sec-h"><h2>Sonderposten</h2>${sg(S1)}</div>${sl.length?`<ul class="list">${sl.slice(0,6).map(t=>txRow(t,1)).join("")}</ul>${sl.length>6?`<details><summary>${sl.length-6} weitere anzeigen</summary><ul class="list">${sl.slice(6).map(t=>txRow(t,1)).join("")}</ul></details>`:""}`:`<p class="sub">In diesem Monat gibt es keine.</p>`}
+ <div class="led sum" style="grid-template-columns:1fr auto;margin-top:10px"><b>Unterm Strich mit Sonderposten</b>${sg(v.free+S1)}</div></section>
+ <section><h2 style="margin-bottom:2px">Wofür</h2><p class="sub" style="margin-bottom:6px">Verträge und laufende Ausgaben, ohne Sonderposten</p>${cats.length?cats.map(([c,x])=>`<button class="cat" data-act="cat" data-c="${c}"><span class="l"><span>${esc(CATS[c][0])}</span><span class="num">${eur(x)}</span></span><span class="bar" style="display:block"><i style="width:${Math.max(0,x/cm*100)}%"></i></span></button>`).join(""):"<p>In diesem Monat gibt es noch keine Ausgaben.</p>"}</section>
+ <section><h2 style="margin-bottom:2px">Ausgaben pro Monat</h2><p class="sub">${mName(m)}: ${eur0(monthSum(m).out-v.skipSum)} laufend und Verträge, ${eur0(v.skipSum)} Sonderposten</p><div class="chart">${B.map(b=>`<button data-act="setm" data-m="${b.m}" aria-pressed="${b.m===m}" aria-label="${mName(b.m)}: laufend ${eur(nm(b))}, Sonderposten ${eur(sp(b))}" title="${mName(b.m)}: laufend ${eur(nm(b))}, Sonderposten ${eur(sp(b))}">${sp(b)?`<i style="height:${sp(b)/mx*84}%;background:var(--c2);margin-bottom:2px"></i>`:""}<i style="height:${Math.max(1,nm(b)/mx*84)}%;${sp(b)?"border-radius:0":""}"></i></button>`).join("")}</div>
+ <div class="xl" style="margin-bottom:10px" aria-hidden="true">${ms.map(x=>`<span>${mName(x,false).slice(0,3)}</span>`).join("")}</div>
+ <p class="sub" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap"><span><i class="dot" style="display:inline-block;background:var(--c1)"></i> Laufend und Verträge</span><span><i class="dot" style="display:inline-block;background:var(--c2)"></i> Sonderposten</span></p></section>
+ <section><h2 style="margin-bottom:8px">Monate im Vergleich</h2><table><tr><th>Monat</th><th class="r">Gespart</th><th class="r">Sonder&shy;posten</th><th class="r">Unterm Strich</th></tr>${[...B].reverse().map(b=>{const e=b.extraSum-b.skipSum,c=x=>`<td class="r num ${x<0?"neg":""}">${eur0(x)}</td>`;return`<tr><td><button class="link" style="padding:4px 0;min-height:36px" data-act="setm" data-m="${b.m}">${mName(b.m,false).slice(0,3)} ${b.m.slice(2,4)}</button></td>${c(b.free)}${c(e)}${c(b.free+e)}</tr>`}).join("")}</table></section></div>`}
 
 function vCon(){
  const all=data().contracts,act=all.filter(c=>c.active),end=all.filter(c=>!c.active),dues=openDues(),ids=new Set(dues.map(c=>c.id));
- const pm=l=>l.reduce((s,c)=>s+c.amount/c.months,0),out=act.filter(c=>c.k!=="save"),sv=act.filter(c=>c.k==="save"),rest=act.filter(c=>!ids.has(c.id));
+ const pm=l=>l.reduce((s,c)=>s+c.amount/c.months,0),rest=act.filter(c=>!ids.has(c.id));
  let h=head("Verträge")+notes();
  if(!all.length)return h+`<div class="empty"><h2>Noch keine Verträge erkannt</h2><p>Die App braucht mindestens drei gleichmäßige Abbuchungen. Importiere am besten zwölf Monate. Du kannst auch eine Buchung öffnen und sie als Vertrag merken.</p></div>`;
- h+=`<div class="trio"><div><div class="sub">Im Schnitt pro Monat</div><div class="v num">${eur(pm(out))}</div></div><div><div class="sub">Noch offen im ${mName(todayIso(),false)}</div><div class="v num">${eur(dues.reduce((s,c)=>s+c.amount,0))}</div></div><div><div class="sub">Sparraten pro Monat</div><div class="v num">${eur(pm(sv))}</div></div></div><div class="cols">`;
+ h+=`<div class="trio"><div><div class="sub">Im Monats&shy;budget</div><div class="v num">${eur(pm(act.filter(inBud)))}</div></div><div><div class="sub">Noch offen im ${mName(todayIso(),false)}</div><div class="v num">${eur(dues.reduce((s,c)=>s+c.amount,0))}</div></div><div><div class="sub">Alle, im Schnitt pro Monat</div><div class="v num">${eur(pm(act))}</div></div></div><div class="cols">`;
  h+=`<section><div class="sec-h"><h2>Diesen Monat noch fällig</h2></div>${dues.length?`<ul class="list">${dues.map(conRow).join("")}</ul>`:"<p>Für diesen Monat ist alles abgebucht.</p>"}</section>`;
  h+=`<section><div class="sec-h"><h2>Danach fällig</h2></div>${rest.length?`<ul class="list">${rest.map(conRow).join("")}</ul>`:"<p>Keine weiteren Verträge.</p>"}${end.length?`<details><summary>Beendet oder ausgeblieben (${end.length})</summary><ul class="list">${end.map(conRow).join("")}</ul></details>`:""}</section></div>`;
  return h}
@@ -508,22 +540,26 @@ const cancel=`<button class="btn" data-act="close">Abbrechen</button>`;
 function ask(title,text,yes,fn){sheet(`<h2>${title}</h2><p>${text}</p><div class="acts">${cancel}<button class="btn bad" id="yes">${yes}</button></div>`);$("#yes").onclick=async()=>{dlg.close();await fn()}}
 
 /* ---------- Dialoge ---------- */
-function dTx(id){const t=data().tx.find(x=>x.id===id);if(!t)return;const gid=t.acc+"|"+t.key,can=t.a<0&&!isN(t.acc)&&!data().contracts.some(c=>c.ids.includes(id));
+function dTx(id){const t=data().tx.find(x=>x.id===id);if(!t)return;const bd=budget(t.d.slice(0,7)),skipNow=bd.skip.some(x=>x.id===id)?true:bd.spent.some(x=>x.id===id)?false:null;const gid=t.acc+"|"+t.key,can=t.a<0&&!isN(t.acc)&&!data().contracts.some(c=>c.ids.includes(id));
  sheet(`<h2>${esc(t.lab)}</h2><p style="font-size:1.6rem;font-weight:700">${amt(t.a)}</p><p class="sub">${dLong(t.d)}, ${esc(acc(t.acc).name)}${t.t?", "+esc(t.t):""}${t.g?", Tag: "+esc(t.g):""}</p>${t.p?`<p style="margin-top:10px;overflow-wrap:anywhere">${esc(t.p)}</p>`:""}
  <label for="tc">Kategorie</label><select id="tc">${Object.keys(CATS).map(c=>`<option value="${c}" ${c===t.cat?"selected":""}>${esc(CATS[c][0])}</option>`).join("")}</select>
  ${isN(t.acc)?"":`<label class="chk"><input type="checkbox" id="all" checked>Für alle Buchungen von „${esc(t.lab.slice(0,40))}“ merken</label>`}
+ ${skipNow!=null?`<label class="chk"><input type="checkbox" id="xb" ${skipNow?"checked":""}>Als Sonderposten getrennt zählen</label>`:""}
  ${can?`<button class="link" id="mkc">Als Vertrag merken</button>`:""}
- <div class="acts">${cancel}<button class="btn pri" id="ok">Kategorie speichern</button></div>`);
+ <div class="acts">${cancel}<button class="btn pri" id="ok">Speichern</button></div>`);
  $("#ok").onclick=async()=>{const c=$("#tc").value,o=S.tx.find(x=>x.id===id),sg=t.a<0?"-":"+";
-  if($("#all")?.checked){S.rules[t.key+sg]=c;S.tx.forEach(x=>{if(payKey(x)===t.key&&(x.a<0?"-":"+")===sg)delete x.c})}else o.c=c;
-  dlg.close();if(await save())toast("Kategorie gespeichert");render()};
+  if(c===t.cat);else if($("#all")?.checked){S.rules[t.key+sg]=c;S.tx.forEach(x=>{if(payKey(x)===t.key&&(x.a<0?"-":"+")===sg)delete x.c})}else o.c=c;
+  if($("#xb")&&$("#xb").checked!==skipNow)o.x=skipNow?0:1;
+  dlg.close();if(await save())toast("Gespeichert");render()};
  if(can)$("#mkc").onclick=()=>{sheet(`<h2>Als Vertrag merken</h2><p>Wie oft bucht ${esc(t.lab)} ab?</p><label for="iv">Rhythmus</label><select id="iv">${IV.map(x=>`<option value="${x[0]}">${x[3]}</option>`).join("")}</select><div class="acts">${cancel}<button class="btn pri" id="ok2">Vertrag speichern</button></div>`);
   $("#ok2").onclick=async()=>{S.manual[gid]=+$("#iv").value;delete S.ignore[gid];dlg.close();if(await save())toast("Vertrag gespeichert");render()}}}
 function dCon(id){const c=data().contracts.find(x=>x.id===id);if(!c)return;const l=data().tx.filter(t=>c.ids.includes(t.id)).slice(0,8);
  sheet(`<h2>${esc(c.name)}</h2><p style="font-size:1.6rem;font-weight:700" class="num">${eur(c.amount)}</p><p class="sub">${ivName(c.months)}, ${esc(acc(c.acc).name)}, ${c.active?"nächste Abbuchung etwa "+dLong(c.next):"scheint beendet"}</p>
  ${c.prev!=null&&c.prev!==c.amount?`<p style="margin-top:8px">Die Abbuchung davor war ${eur(c.prev)}.</p>`:""}
  <table style="margin-top:12px">${l.map(t=>`<tr><td>${dLong(t.d)}</td><td class="r num">${eur(-t.a)}</td></tr>`).join("")}</table>
+ <label class="chk" style="margin-top:12px"><input type="checkbox" id="cb" ${inBud(c)?"checked":""}>Ins Monatsbudget einrechnen${c.months>1?" (anteilig pro Monat)":""}</label>
  <div class="acts"><button class="btn bad" id="no">Ist kein Vertrag</button><button class="btn pri" data-act="close">Schließen</button></div>`);
+ $("#cb").onchange=async e=>{S.cb[id]=e.target.checked;await save();render()};
  $("#no").onclick=async()=>{S.ignore[id]=1;delete S.manual[id];dlg.close();if(await save())toast("Aus den Verträgen entfernt");render()}}
 function dAcc(id){const a=id?acc(id):{name:"",type:"giro",bal:null};if(!a)return;const n=S.tx.filter(t=>t.acc===id).length;
  sheet(`<h2>${id?esc(a.name):"Konto hinzufügen"}</h2><label for="an">Name</label><input type="text" id="an" value="${esc(a.name)}"><label for="at">Art</label><select id="at">${Object.entries(TYPES).map(([k,v])=>`<option value="${k}" ${k===a.type?"selected":""}>${v}</option>`).join("")}</select>
@@ -535,6 +571,11 @@ function dAcc(id){const a=id?acc(id):{name:"",type:"giro",bal:null};if(!a)return
   o.name=$("#an").value.trim()||TYPES[$("#at").value];o.type=$("#at").value;if(b!==o.bal){o.bal=b;o.balD=b==null?"":todayIso()}
   dlg.close();if(await save())toast("Konto gespeichert");render()};
  if(id)$("#del").onclick=()=>ask("Konto löschen?",`„${esc(a.name)}“ und ${n} Buchungen werden von diesem Gerät gelöscht. Das lässt sich nur mit einem Backup rückgängig machen.`,"Konto löschen",async()=>{S.accs=S.accs.filter(x=>x.id!==id);S.tx=S.tx.filter(t=>t.acc!==id);await save();render()})}
+
+function dList(l,m){const v=budget(m),T={con:["Monatliche Verträge",v.m<todayIso().slice(0,7)?"Was in diesem Monat abgebucht wurde.":"Sie werden immer voll abgezogen, auch wenn sie noch nicht abgebucht sind."],spent:["Laufende Ausgaben","Alles außer Verträgen und Sonderposten, auch mit der Kreditkarte."],extra:["Weitere Einnahmen","Alles außer BAföG, Lohn und Kindergeld."],skip:["Sonderposten","Verträge, die nicht monatlich kommen, Semesterbeitrag, Kfz-Kosten und große Einzelbeträge. Sie zählen nicht ins Monatsbudget. Tippe auf eine Buchung, um das zu ändern."]}[l];
+ sheet(`<h2>${T[0]}</h2><p class="sub" style="margin-bottom:12px">${T[1]}</p>${v[l].length?`<ul class="list">${v[l].map(x=>l==="con"?conRow(x):txRow(x,1)).join("")}</ul>`:"<p>Hier ist noch nichts.</p>"}
+ ${l==="skip"?`<label for="big">Einzelne Ausgaben sind Sonderposten ab (Euro)</label><input type="text" id="big" inputmode="numeric" value="${S.big/100}">`:""}<div class="acts"><button class="btn pri" id="lc">${l==="skip"?"Speichern":"Schließen"}</button></div>`);
+ $("#lc").onclick=async()=>{if(l==="skip"){const b=parseAmount($("#big").value);if(b>0&&b!==S.big){S.big=b;await save();render()}}dlg.close()}}
 
 /* ---------- Import ---------- */
 let mode="csv";
@@ -584,13 +625,13 @@ async function backup(){S.backup=todayIso();await save();const u=URL.createObjec
 
 /* ---------- Ereignisse ---------- */
 document.addEventListener("click",async e=>{const b=e.target.closest("[data-act]");if(e.target===dlg)return dlg.close();if(!b)return;const d=b.dataset;
- switch(d.act){case"close":dlg.close();break;case"go":UI.fMon=UI.fCat=UI.fAcc=UI.q="";location.hash=d.to;break;case"import":pick("csv");break;case"restore":pick("json");break;
+ switch(d.act){case"close":dlg.close();break;case"go":UI.noS=false;UI.fMon=UI.fCat=UI.fAcc=UI.q="";location.hash=d.to;break;case"import":pick("csv");break;case"restore":pick("json");break;
  case"demo":S=demoState();await save();UI.m=todayIso().slice(0,7);location.hash="start";render();break;case"reset-demo":S=freshState();await save();location.hash="start";render();break;
- case"tx":dTx(d.id);break;case"con":dCon(d.id);break;case"acc":dAcc(d.id);break;case"acc-new":dAcc();break;case"backup":backup();break;
- case"mon":UI.m=shiftM(UI.m,+d.n);render();break;case"setm":UI.m=d.m;render();break;case"cat":UI.fCat=d.c;UI.fMon=UI.m;UI.fAcc=UI.q="";location.hash="buchungen";break;
+ case"tx":dTx(d.id);break;case"con":dCon(d.id);break;case"blist":dList(d.l,d.m||undefined);break;case"alls":UI.noS=false;render();break;case"acc":dAcc(d.id);break;case"acc-new":dAcc();break;case"backup":backup();break;
+ case"mon":UI.m=shiftM(UI.m,+d.n);render();break;case"setm":UI.m=d.m;render();scrollTo(0,0);break;case"cat":UI.fCat=d.c;UI.fMon=UI.m;UI.fAcc=UI.q="";UI.noS=true;location.hash="buchungen";break;
  case"more":UI.lim+=200;$("#txl").innerHTML=txList();break;
  case"wipe":ask("Alles löschen?","Alle Konten, Buchungen und Einstellungen werden von diesem Gerät gelöscht. Das lässt sich nur mit einem Backup rückgängig machen.","Alles löschen",async()=>{S=freshState();await save();render()})}});
-document.addEventListener("input",e=>{const id=e.target.id;if(["q","fMon","fCat","fAcc"].includes(id)){UI[id]=e.target.value;UI.lim=120;$("#txl").innerHTML=txList()}});
+document.addEventListener("input",e=>{const id=e.target.id;if(["q","fMon","fCat","fAcc"].includes(id)){UI[id]=e.target.value;if(id==="fMon")UI.noS=false;UI.lim=120;$("#txl").innerHTML=txList()}});
 addEventListener("hashchange",()=>{render();scrollTo(0,0)});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!dlg.open&&document.activeElement?.id!=="q"){reset();render()}});
 (async()=>{try{const s=await load();if(s)S={...freshState(),...s}}catch(e){toast("Der Speicher ist nicht erreichbar. Öffne die App in einem normalen Chrome-Fenster, nicht inkognito.",9000)}
