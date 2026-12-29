@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<!-- connect-src 'self': Der Browser verbietet der App damit, Daten an fremde Server zu senden. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'">
+<!-- connect-src: Der Browser erlaubt der App nur eine fremde Adresse, den Kursdienst fürs Depot. Dorthin gehen nur Wertpapierkürzel und Schlüssel. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://www.alphavantage.co; form-action 'none'; base-uri 'none'">
 <meta name="theme-color" content="#e9eff1" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0e1b20" media="(prefers-color-scheme: dark)">
 <title>Kassensturz</title>
@@ -169,13 +169,14 @@ const freshState=()=>({v:1,demo:false,accs:[
  {id:"karte",type:"karte",name:"Kreditkarte",iban:"",bal:null,balD:""},
  {id:"spar",type:"spar",name:"Sparkonto",iban:"",bal:null,balD:""},
  {id:"depot",type:"depot",name:"Scalable Depot",iban:"",bal:null,balD:""}],
- tx:[],rules:{},ignore:{},manual:{},maps:{},backup:"",cb:{},big:20000});
+ tx:[],rules:{},ignore:{},manual:{},maps:{},backup:"",cb:{},big:20000,dep:{key:"",px:{},sh:{},sym:{},tr:[],upd:""}});
 let S=freshState();
 const acc=id=>S.accs.find(a=>a.id===id);
 
 /* ---------- Speicher (IndexedDB, nur auf diesem Gerät) ---------- */
 const db=new Promise((ok,no)=>{try{const r=indexedDB.open("kassensturz",1);r.onupgradeneeded=()=>r.result.createObjectStore("s");r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)}catch(e){no(e)}});
 db.catch(()=>{});
+function fill(o){const s={...freshState(),...o,dep:{...freshState().dep,...o.dep}};for(const m of s.dep.man||[])s.dep.tr.push({id:uid(),ts:Date.now(),d:m.d,isin:m.isin,name:m.name,buy:true,n:m.n,pr:m.cost/100/m.n,a:m.cost});delete s.dep.man;return s}
 async function load(){const d=await db;return new Promise((ok,no)=>{const r=d.transaction("s").objectStore("s").get("state");r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
 async function save(){reset();try{const d=await db;await new Promise((ok,no)=>{const t=d.transaction("s","readwrite");t.objectStore("s").put(JSON.parse(JSON.stringify(S)),"state");t.oncomplete=ok;t.onerror=()=>no(t.error);t.onabort=()=>no(t.error)});return true}
  catch(e){toast("Speichern hat nicht geklappt. Prüfe den freien Speicher und ob du im Inkognito-Modus bist.",8000);return false}}
@@ -204,6 +205,7 @@ function parseAmount(s){
  else if(c>-1)s=s.replace(/,(?=.*,)/g,"").replace(",",".");
  else if(/^\d{1,3}(\.\d{3})+$/.test(s))s=s.replace(/\./g,"");
  const v=Math.round(parseFloat(s)*100);return isNaN(v)?null:neg?-v:v}
+const num=x=>{x=String(x??"").replace(/[^\d.,-]/g,"");if(x.includes(","))x=x.replace(/\./g,"").replace(",",".");return parseFloat(x)||0};
 function parseDate(s){
  s=String(s??"").trim();let m,y,mo,d;
  if(m=s.match(/^(\d{4})-(\d{2})-(\d{2})/))[,y,mo,d]=m;
@@ -217,7 +219,7 @@ const FIELDS={ // Reihenfolge = Vorrang
  debit:["soll","belastung","ausgang"],credit:["haben","gutschrift","eingang"],
  sh:["soll/haben","s/h","soll haben","kennzeichen"],
  name:["name zahlungsbeteiligter","beguenstigter/auftraggeber","beguenstigter/zahlungspflichtiger","begünstigter/zahlungspflichtiger","auftraggeber/empfänger","empfänger/zahlungspflichtiger","empfänger","händler","haendler","name","umsatzbeschreibung","beschreibung","description","transaktionsbeschreibung"],
- purpose:["verwendungszweck","vwz","zweck","buchungsdetails","bemerkung"],
+ shares:["shares"],price:["price"],purpose:["verwendungszweck","vwz","zweck","buchungsdetails","bemerkung"],
  text:["buchungstext","umsatzart","type","transaktionstyp"],
  iban:["iban zahlungsbeteiligter","iban des zahlungsbeteiligten"],own:["iban auftragskonto","auftragskonto"],
  balance:["saldo nach buchung","saldo","kontostand"],mandate:["mandatsreferenz","glaeubiger id","gläubiger id","gläubiger-id"],
@@ -237,7 +239,9 @@ function readRows(rows,hi,m){
   const sh=norm(g(r,"sh"));if(/^(s|soll|-)$/.test(sh))a=-Math.abs(a);else if(/^(h|haben|\+)$/.test(sh))a=Math.abs(a);
   if(scal)a-=Math.abs(parseAmount(g(r,"fee"))||0)+Math.abs(parseAmount(g(r,"tax"))||0);
   const cl=s=>s.replace(/\s+/g," ").trim();
-  out.push({d,a,n:cl(g(r,"name")),p:cl(g(r,"purpose")),t:cl(g(r,"text")),i:g(r,"iban").replace(/\s/g,""),m:g(r,"mandate")?1:0,mr:cl(g(r,"mandate")),b:parseAmount(g(r,"balance")),own:g(r,"own").replace(/\s/g,""),cur:g(r,"currency")})}
+  const ty=g(r,"text"),tp=/sell|verkauf/i.test(ty)?"SELL":/buy|kauf|saving/i.test(ty)?"BUY":ty.toUpperCase();
+  const pp=scal?`type: ${tp}`+(num(g(r,"shares"))&&g(r,"isin")?` number of shares: ${Math.abs(num(g(r,"shares")))} name: ${cl(g(r,"name"))} isin: ${g(r,"isin")} average price: ${num(g(r,"price"))||0}`:""):cl(g(r,"purpose"));
+  out.push({d,a,n:cl(g(r,"name")),p:pp,t:cl(g(r,"text")),i:g(r,"iban").replace(/\s/g,""),m:g(r,"mandate")?1:0,mr:cl(g(r,"mandate")),b:parseAmount(g(r,"balance")),own:g(r,"own").replace(/\s/g,""),cur:g(r,"currency")})}
  return{list:out,bad,scal}}
 /* Excel-Datei ohne Zusatzbibliothek lesen: ZIP entpacken, erstes Tabellenblatt auslesen */
 async function readXLSX(buf){
@@ -410,6 +414,72 @@ function budget(m=todayIso().slice(0,7),today=todayIso()){
  const sum=l=>l.reduce((s,x)=>s+x,0),I=sum(inc.map(x=>x.a)),C=sum(con.map(c=>c.amount/c.months)),A=-sum(spent.map(t=>t.a)),left=Math.max(1,days(today,monthEnd(m))+1),free=Math.round(I-C-A);
  return{m,inc,con,spent,skip,I,C,A,skipSum:-sum(skip.map(t=>t.a)),extra,extraSum:sum(extra.map(t=>t.a)),free,left,perDay:free>0?Math.floor(free/left):0}}
 
+/* Was wirklich da ist: Girokonto ohne das Geld für nächsten Monat, ohne offene Karte und offene Abbuchungen */
+function realMoney(v,today=todayIso()){
+ const gs=S.accs.filter(a=>a.type==="giro"&&a.bal!=null);if(!gs.length||gs.some(a=>a.balD<addDays(today,-31)))return null;
+ const nm=shiftM(v.m,1),giro=gs.reduce((s,a)=>s+a.bal,0),bd=gs.map(a=>a.balD).sort().pop();
+ const next=data().tx.filter(t=>t.a>0&&t.d<=bd&&acc(t.acc)?.type==="giro"&&t.k!=="move"&&t.k!=="save"&&SOURCES.some(([,re,late])=>re.test((t.lab+" "+t.p+" "+t.t).toLowerCase())&&payMonth(t,late)===nm)).reduce((s,t)=>s+t.a,0);
+ const card=S.accs.filter(a=>a.type==="karte"&&a.bal<0).reduce((s,a)=>s+Math.max(0,-a.bal+data().tx.filter(t=>t.cat==="karte"&&t.a<0&&t.d>a.balD&&acc(t.acc)?.type==="giro").reduce((x,t)=>x+t.a,0)),0),due=openDues(today).reduce((s,c)=>s+c.amount,0),exp=v.inc.filter(x=>x.exp).reduce((s,x)=>s+x.a,0);
+ return{giro,next,nm,card,due,exp,bd,free:giro-next-card-due+exp}}
+/* Kartenkäufe aus einer CSV, die mit Plus statt Minus gespeichert wurden */
+const cardCsv=()=>S.tx.filter(t=>acc(t.acc)?.type==="karte"&&t.src!=="fg");
+const isSettle=t=>/ausgleich|abrechnung|einzahlung|lastschrift|zahlung.{0,12}(dank|erhalten)/i.test(t.n+" "+t.p+" "+t.t);
+function wrongSigns(l=cardCsv()){if(S.demo)return false;const x=l.filter(t=>!isSettle(t)),pos=x.filter(t=>t.a>0).length;return pos>=2&&pos>x.length/2}
+function fixSigns(){for(const a of S.accs.filter(a=>a.type==="karte")){const l=cardCsv().filter(t=>t.acc===a.id);if(!wrongSigns(l))continue;
+  const ids=new Set(l.map(t=>t.id));S.tx=S.tx.filter(t=>!ids.has(t.id));reset();const fl=l.map(t=>({...t,a:-t.a}));S.tx.push(...newOnes(a.id,fl));reset();return a.id}}
+
+/* ---------- Depot ---------- */
+// Verbreitete ETFs zur Auswahl, unabhängig vom eigenen Bestand
+const ETF={IE00BK5BQT80:["Vanguard FTSE All-World (Acc)","VWCE"],IE00B3RBWM25:["Vanguard FTSE All-World (Dist)","VGWL"],IE00B4L5Y983:["iShares Core MSCI World (Acc)","EUNL"],IE00BJ0KDQ92:["Xtrackers MSCI World 1C","XDWD"],IE00B6R52259:["iShares MSCI ACWI (Acc)","IUSQ"],IE00BKM4GZ66:["iShares Core MSCI Emerging Markets IMI (Acc)","IS3N"],IE00BTJRMP35:["Xtrackers MSCI Emerging Markets 1C","XMME"],IE00B5BMR087:["iShares Core S&P 500 (Acc)","SXR8"],IE00B3XXRP09:["Vanguard S&P 500 (Dist)","VUSA"],IE00B53SZB19:["iShares Nasdaq 100 (Acc)","SXRV"],IE00B4K48X80:["iShares Core MSCI Europe (Acc)","EUNK"],LU0908500753:["Amundi Stoxx Europe 600 (Acc)","LYP6"],IE00BF4RFH31:["iShares MSCI World Small Cap (Acc)","IUSN"],DE0005933931:["iShares Core DAX (Acc)","EXS1"]};
+const symOf=i=>S.dep.sym[i]||(ETF[i]?ETF[i][1]+".DEX":"");
+/* importierte Käufe plus selbst eingetragene; taucht ein eingetragener später im Import auf, zählt er nur einmal */
+function trades(){
+ const imp=impTrades(),used=new Set();
+ const own=S.dep.tr.filter(t=>{const m=imp.findIndex((x,i)=>!used.has(i)&&x.isin===t.isin&&x.buy===t.buy&&Math.abs(x.n-t.n)<1e-4&&Math.abs(days(x.d,t.d))<=4);if(m>-1){used.add(m);return false}return true}).map(t=>({...t,own:1}));
+ return[...imp,...own].sort((a,b)=>a.d<b.d?-1:a.d>b.d?1:0)}
+function impTrades(){return data().tx.filter(t=>isN(t.acc)).map(t=>{const m=(t.p||"").match(/type: (\w+) number of shares: ([\d.]+) name: (.+?) isin: ([A-Z0-9]{12})/);if(!m||!/BUY|SELL/.test(m[1]))return null;
+  const n=+m[2],pr=+((t.p.match(/average price: ([\d.]+)/)||[])[1]||0)||Math.abs(t.a)/100/n;return{d:t.d,buy:m[1]==="BUY",n,name:m[3],isin:m[4],a:Math.abs(t.a),pr}}).filter(Boolean).reverse()}
+/* Stück und Einstand je Wertpapier, Durchschnittsmethode. Fehlen alte Käufe, wird bei 0 begrenzt. */
+function positions(until){
+ const P={},T=trades().filter(t=>!until||t.d<=until),ov=i=>{const o=S.dep.sh[i];return o&&(!until||until>=o.d)?o:null},after=t=>{const o=ov(t.isin);return!!o&&(t.ts&&o.ts?t.ts>o.ts:t.d>o.d)};
+ const book=t=>{const p=P[t.isin]??={isin:t.isin,name:t.name,n:0,cost:0,gap:false};if(!p.last||t.d>=p.last.d)p.last={p:t.pr,d:t.d};
+  if(t.buy){p.n+=t.n;p.cost+=t.a}else{const k=Math.min(t.n,p.n);if(t.n>p.n+1e-6)p.gap=true;p.cost-=p.n?p.cost*k/p.n:0;p.n-=k}
+  if(p.n<1e-6){p.n=0;p.cost=0}};
+ T.filter(t=>!after(t)).forEach(book);
+ for(const i in P){const o=ov(i),p=P[i];if(o){p.cost=p.n?p.cost/p.n*o.n:o.n*p.last.p*100;p.n=o.n}}
+ T.filter(after).forEach(book);
+ return Object.values(P).filter(p=>p.n>0).map(p=>{const h=S.dep.px[p.isin]?.at(-1),q=h&&h[0]>=p.last.d?{p:h[1],d:h[0],live:1}:p.last;const val=Math.round(p.n*q.p*100);return{...p,q,val,gain:val-p.cost}}).sort((a,b)=>b.val-a.val)}
+/* letzter importierter Stand, dazu Überweisungen vom Girokonto und eingetragene Käufe danach */
+function cashNow(a){if(a.type!=="cash"||a.bal==null)return a.bal;
+ return a.bal-data().tx.filter(t=>acc(t.acc)?.type==="giro"&&t.d>a.balD&&days(a.balD,t.d)>3&&/scalable/i.test(t.lab+" "+t.p)).reduce((s,t)=>s+t.a,0)+trades().filter(t=>t.own&&t.d>a.balD).reduce((s,t)=>s+(t.buy?-t.a:t.a),0)}
+function depot(){const P=positions(),val=P.reduce((s,p)=>s+p.val,0),cost=P.reduce((s,p)=>s+p.cost,0),cash=S.accs.filter(a=>a.type==="cash"&&a.bal!=null).reduce((s,a)=>s+cashNow(a),0);
+ const paid=-data().tx.filter(t=>acc(t.acc)?.type==="giro"&&/scalable/i.test(t.lab+" "+t.p)).reduce((s,t)=>s+t.a,0);
+ return{P,val,cost,gain:val-cost,cash,paid,d:P.map(p=>p.q.d).sort()[0]}}
+function syncDepot(){const a=S.accs.find(a=>a.type==="depot");if(!a)return;const d=depot();if(d.P.length){a.bal=d.val;a.balD=d.d;a.auto=1}else if(a.auto){a.bal=null;a.balD="";delete a.auto}}
+/* Wertverlauf aus gespeicherten Schlusskursen und damaliger Stückzahl */
+function depotLine(){
+ const ds=[...new Set(Object.values(S.dep.px).flat().map(x=>x[0]))].sort().slice(-130),out=[];
+ for(const d of ds){const P=positions(d);let v=0,ok=P.length>0;for(const p of P){const h=S.dep.px[p.isin];let q=null;if(h)for(let i=h.length-1;i>=0;i--)if(h[i][0]<=d){q=h[i][1];break}if(q==null){ok=false;break}v+=p.n*q*100}if(ok)out.push([d,Math.round(v)])}
+ return out}
+let busy=false,tried=0;
+/* einmal am Tag um 12 Uhr; ist die App dann zu, beim nächsten Öffnen */
+const lastNoon=()=>{const d=new Date();if(d.getHours()<12)d.setDate(d.getDate()-1);d.setHours(12,0,0,0);return d.getTime()};
+function autoPrices(){const n=Date.now();if(S.dep.key&&positions().length&&(S.dep.ts||0)<lastNoon()&&n-tried>6e5){tried=n;updPrices(true)}}
+async function updPrices(quiet){
+ if(busy||!S.dep.key)return;busy=true;const P=positions(),bad=[];let ok=0,msg="";
+ if(!quiet)toast("Kurse werden geladen",20000);
+ for(const[i,p]of P.entries()){const sy=symOf(p.isin);if(!sy){bad.push(p.name+" (Kürzel fehlt)");continue}
+  if(i)await new Promise(r=>setTimeout(r,1500));
+  try{const j=await(await fetch("https://www.alphavantage.co/query?function=TIME_SERIES_DAILY&symbol="+encodeURIComponent(sy)+"&apikey="+encodeURIComponent(S.dep.key))).json(),ts=j["Time Series (Daily)"];
+   if(!ts){if(j["Error Message"])bad.push(p.name+" (Kürzel "+sy+" unbekannt)");else{msg="Der Kursdienst lehnt gerade ab. Der Schlüssel ist falsch oder das Tageslimit von 25 Abfragen erreicht.";break}continue}
+   const nw=Object.entries(ts).map(([d,v])=>[d,+v["4. close"]]).filter(x=>parseDate(x[0])&&x[1]>0).sort((a,b)=>a[0]<b[0]?-1:1),lp=nw.at(-1)?.[1];
+   if(!lp||lp>p.last.p*2.5||lp<p.last.p/2.5){bad.push(p.name+" (Kurs von "+sy+" passt nicht)");continue}
+   const m=new Map([...(S.dep.px[p.isin]||[]),...nw]);S.dep.px[p.isin]=[...m].sort((a,b)=>a[0]<b[0]?-1:1).slice(-800);ok++}
+  catch(e){msg="Keine Verbindung zum Kursdienst.";break}}
+ busy=false;if(ok&&!msg)S.dep.ts=Date.now();syncDepot();await save();
+ if(!dlg.open&&(tab()==="depot"||tab()==="konten"))render();
+ if(!quiet)toast(msg||(bad.length?"Nicht aktualisiert: "+bad.join(", "):"Kurse aktualisiert"),bad.length||msg?9000:3000)}
+
 /* ---------- Beispieldaten (frei erfunden) ---------- */
 function demoState(today=todayIso()){
  const s=freshState();s.demo=true;const m0=today.slice(0,7);let r=7;const rnd=()=>(r=(r*16807)%2147483647)/2147483647;
@@ -440,11 +510,12 @@ function demoState(today=todayIso()){
 const TABS=[["start","Übersicht",'<path d="M4 11.5 12 5l8 6.5V20h-5.5v-5h-5v5H4z"/>'],["buchungen","Buchungen",'<path d="M4 7h11M4 12h16M4 17h8"/>'],
  ["ausgaben","Ausgaben",'<path d="M5 20v-7M12 20V5M19 20v-10"/>'],["vertraege","Verträge",'<path d="M6 3.5h8l4 4V20.5H6zM9 11h6M9 15h6"/>'],["konten","Konten",'<path d="M3.5 7h17v11.5h-17zM3.5 11h17"/>']];
 const UI={m:todayIso().slice(0,7),q:"",fAcc:"",fCat:"",fMon:"",lim:120};
-const tab=()=>{const h=location.hash.slice(1);return TABS.some(t=>t[0]===h)?h:"start"};
+const tab=()=>{const h=location.hash.slice(1);return h==="depot"||TABS.some(t=>t[0]===h)?h:"start"};
 const amt=(a,sign=true)=>`<span class="num ${a>0&&sign?"pos":""}">${a>0&&sign?"+":""}${eur(a)}</span>`;
 const txRow=(t,date)=>`<li><button class="row" data-act="tx" data-id="${t.id}"><span class="a"><span class="t" style="display:block">${esc(t.lab)}</span><span class="sub" style="display:block">${date?dShort(t.d)+", ":""}${esc(CATS[t.cat][0])}</span></span>${amt(t.a)}</button></li>`;
 const dueTxt=(d,today=todayIso())=>{const n=days(today,d);return n<0?"war fällig am "+dShort(d):n===0?"heute":n===1?"morgen":n<7?"in "+n+" Tagen":"am "+dShort(d)};
 function notes(){let h="";const g=S.accs.filter(a=>a.type==="giro").map(a=>data().last[a.id]).filter(Boolean).sort().pop();
+ if(wrongSigns())h+=`<div class="note"><span><strong>Deine Kartenkäufe sind mit Plus gespeichert.</strong> Deshalb zeigt die App zu viel verfügbares Geld.</span><button class="link" data-act="fixsign">Jetzt korrigieren</button></div>`;
  if(S.demo)h+=`<div class="note"><span>Das sind erfundene Beispieldaten.</span><button class="link" data-act="reset-demo">Löschen und selbst starten</button></div>`;
  else if(g&&days(g,todayIso())>7)h+=`<div class="note"><span>Letzte Buchung vom ${dLong(g)}. Importiere neue Umsätze, damit die Zahlen stimmen.</span><button class="link" data-act="import">Umsätze importieren</button></div>`;
  return h}
@@ -460,7 +531,13 @@ function vStart(){
  const m=todayIso().slice(0,7),v=budget(m),giro=S.accs.find(a=>a.type==="giro");let h=head("Übersicht",impBtn)+notes();
  if(!v.inc.length)h+=`<div class="hero"><h2>Noch keine Einnahmen gefunden</h2><p style="margin:6px 0 12px">Importiere die Umsätze deines Girokontos. Aus BAföG, Lohn und Kindergeld berechnet die App dein Monatsbudget.</p></div>`;
  else{const kl=S.accs.filter(a=>a.type==="karte").map(a=>data().last[a.id]).filter(Boolean).sort().pop(),old=kl&&days(kl,todayIso())>7?kl:"",tot=Math.max(v.I,1),A=Math.max(0,v.A);
-  h+=`<section class="hero"><h2>Noch verfügbar im ${mName(m,false)}</h2><div class="big num ${v.free<0?"neg":""}">${eur(v.free)}</div>
+  const R=realMoney(v),L=(t,a,n="")=>`<div class="led" style="grid-template-columns:1fr auto"><span>${t}${n?` <span class="sub">${n}</span>`:""}</span><b class="num">${eur(a)}</b></div>`,soon=v.left<=7?(n=>`<p class="sub" style="padding:8px 0 12px;border-top:1px solid var(--line)">Im ${mName(n.m,false)} startest du nach Abzug der Verträge mit ${eur(n.I-n.C)}.</p>`)(budget(shiftM(m,1))):"";
+  if(R&&R.free<v.free){const f=R.free;h+=`<section class="hero"><h2>Noch verfügbar im ${mName(m,false)}</h2><div class="big num ${f<0?"neg":""}">${eur(f)}</div>
+  <p class="sub" style="margin-bottom:14px">${f>0?(v.left>1?`rund ${eur0(Math.floor(f/v.left))} pro Tag, noch ${v.left} Tage`:"heute ist der letzte Tag im Monat"):`Das Geld für ${mName(m,false)} ist aufgebraucht.`}</p>
+  ${L("Girokonto",R.giro,"Stand "+dShort(R.bd))}${R.next?L("Schon für "+mName(R.nm,false)+" gedacht",-R.next):""}${R.exp?L("Kommt noch diesen Monat",R.exp):""}${R.card?L("Kreditkarte, noch nicht abgebucht",-R.card):""}${R.due?L("Verträge, noch offen",-R.due):""}
+  <div class="led sum" style="grid-template-columns:1fr auto"><b>Noch verfügbar</b><b class="num">${eur(f)}</b></div>
+  <button class="led" style="grid-template-columns:1fr auto" data-act="go" data-to="ausgaben"><span class="sub">Vom Monatsbudget wäre mehr übrig, aber so viel liegt nicht mehr auf dem Konto, z. B. wegen Sonderposten.</span><span class="num sub">${eur(v.free)}</span></button>${soon}</section>`}
+  else h+=`<section class="hero"><h2>Noch verfügbar im ${mName(m,false)}</h2><div class="big num ${v.free<0?"neg":""}">${eur(v.free)}</div>
   <p class="sub">${v.free>0?(v.left>1?`rund ${eur0(v.perDay)} pro Tag, noch ${v.left} Tage`:"heute ist der letzte Tag im Monat"):"Du hast mehr ausgegeben, als dein Monatsbudget hergibt."}</p>
   ${v.free>0?`<div class="seg" aria-hidden="true"><i style="flex:${v.free/tot};background:var(--c1)" title="Noch verfügbar ${eur(v.free)}"></i>${v.C?`<i style="flex:${v.C/tot};background:var(--c2)" title="Monatliche Verträge ${eur(v.C)}"></i>`:""}${A?`<i style="flex:${A/tot};background:var(--c3)" title="Ausgegeben ${eur(A)}"></i>`:""}</div>`:`<div style="height:12px"></div>`}
   ${v.inc.map(x=>`<div class="led"><span></span><span>${x.name}${x.exp?` <span class="sub">erwartet</span>`:""}</span><b class="num">${eur(x.a)}</b></div>`).join("")}
@@ -468,7 +545,7 @@ function vStart(){
   <button class="led" data-act="blist" data-l="spent"><span class="dot" style="background:var(--c3)"></span><span>Schon ausgegeben <span class="sub">${v.spent.length}</span>${old?`<span class="sub" style="display:block">Kreditkarte nur bis ${dShort(old)} erfasst</span>`:""}</span><b class="num">${eur(-v.A)}</b></button>
   <div class="led sum"><span class="dot" style="background:var(--c1)"></span><b>Noch verfügbar</b><b class="num">${eur(v.free)}</b></div>
   <button class="led" data-act="blist" data-l="skip"><span></span><span class="sub">Sonderposten, getrennt gezählt</span><span class="num sub">${eur(v.skipSum)}</span></button>
-  ${v.left<=7?(n=>`<p class="sub" style="padding:8px 0 12px;border-top:1px solid var(--line)">Im ${mName(n.m,false)} startest du nach Abzug der Verträge mit ${eur(n.I-n.C)}.</p>`)(budget(shiftM(m,1))):""}</section>`}
+  ${soon}</section>`}
  const s=monthSum(m),d=data(),dues=openDues();
  h+=`<div class="cols"><section><div class="sec-h"><h2>Letzte Buchungen</h2><button class="link" data-act="go" data-to="buchungen">Alle anzeigen</button></div><ul class="list">${d.tx.filter(t=>!["depot","cash"].includes(acc(t.acc)?.type)).slice(0,6).map(t=>txRow(t,1)).join("")}</ul></section>
  <section><div class="sec-h"><h2>Alles in diesem Monat</h2><button class="link" data-act="go" data-to="ausgaben">Ausgaben ansehen</button></div><ul class="list">
@@ -500,7 +577,7 @@ function vAus(){
  const cats=Object.entries(sc).filter(x=>Math.abs(x[1])>0).sort((a,b)=>b[1]-a[1]),cm=Math.max(1,...cats.map(c=>c[1]));
  const S1=v.extraSum-v.skipSum,sl=[...v.skip,...v.extra].sort((a,b)=>Math.abs(b.a)-Math.abs(a.a)),bt=(l,t,a,n)=>`<button class="led" style="grid-template-columns:1fr auto" data-act="blist" data-l="${l}" data-m="${m}"><span>${t} <span class="sub">${n}</span></span><b class="num">${eur(a)}</b></button>`;
  return head("Ausgaben",`<div class="mon"><button class="btn" data-act="mon" data-n="-1" aria-label="Vorheriger Monat" ${m<=first?"disabled":""}>‹</button><strong>${mName(m)}</strong><button class="btn" data-act="mon" data-n="1" aria-label="Nächster Monat" ${m>=cur?"disabled":""}>›</button></div>`)+notes()+
- `<section class="hero"><h2>${v.free<0?"Mehr ausgegeben als geplant":now?"Bisher gespart":"Gespart"}</h2><div class="big num ${v.free<0?"neg":"pos"}">${eur(Math.abs(v.free))}</div><p class="sub" style="margin-bottom:14px">${v.free<0?"So viel lag über deinem Monatsbudget, Sonderposten nicht mitgezählt.":"Vom Monatsbudget übrig, Sonderposten nicht mitgezählt."}</p>
+ `<section class="hero"><h2>${v.free<0?"Mehr ausgegeben als geplant":now?"Vom Monatsbudget noch übrig":"Gespart"}</h2><div class="big num ${v.free<0?"neg":"pos"}">${eur(Math.abs(v.free))}</div><p class="sub" style="margin-bottom:14px">${v.free<0?"So viel lag über deinem Monatsbudget, Sonderposten nicht mitgezählt.":now?"Sonderposten sind hier nicht mitgezählt.":"Vom Monatsbudget übrig, Sonderposten nicht mitgezählt."}</p>
  <div class="led" style="grid-template-columns:1fr auto"><span>Feste Einnahmen</span><b class="num">${eur(v.I)}</b></div>${bt("con","Monatliche Verträge",-v.C,v.con.length)}${bt("spent","Laufende Ausgaben",-v.A,v.spent.length)}
  <div class="led sum" style="grid-template-columns:1fr auto"><b>${v.free<0?"Überzogen":"Übrig"}</b>${sg(v.free)}</div></section>
  <div class="cols"><section><div class="sec-h"><h2>Sonderposten</h2>${sg(S1)}</div>${sl.length?`<ul class="list">${sl.slice(0,6).map(t=>txRow(t,1)).join("")}</ul>${sl.length>6?`<details><summary>${sl.length-6} weitere anzeigen</summary><ul class="list">${sl.slice(6).map(t=>txRow(t,1)).join("")}</ul></details>`:""}`:`<p class="sub">In diesem Monat gibt es keine.</p>`}
@@ -523,16 +600,71 @@ function vCon(){
 
 function vKon(){
  const known=S.accs.filter(a=>a.bal!=null);
- return head("Konten",impBtn)+notes()+`<p class="sub">Zusammen</p><p class="num" style="font-size:2rem;font-weight:700;letter-spacing:-.02em;margin-bottom:12px">${eur(known.reduce((s,a)=>s+a.bal,0))}</p>
- <ul class="list">${S.accs.map(a=>`<li><button class="row" data-act="acc" data-id="${a.id}"><span class="a"><span class="t" style="display:block">${esc(a.name)}</span><span class="sub" style="display:block">${a.bal!=null?"Stand "+dLong(a.balD):TYPES[a.type]}</span></span>${a.bal!=null?`<span class="num">${eur(a.bal)}</span>`:`<span style="color:var(--acc);font-weight:600">Stand eintragen</span>`}</button></li>`).join("")}</ul>
+ return head("Konten",impBtn)+notes()+`<p class="sub">Zusammen</p><p class="num" style="font-size:2rem;font-weight:700;letter-spacing:-.02em;margin-bottom:12px">${eur(known.reduce((s,a)=>s+cashNow(a),0))}</p>
+ <ul class="list">${S.accs.map(a=>`<li><button class="row" ${a.type==="depot"?`data-act="go" data-to="depot"`:`data-act="acc" data-id="${a.id}"`}><span class="a"><span class="t" style="display:block">${esc(a.name)}</span><span class="sub" style="display:block">${a.type==="depot"?"Wertpapiere ansehen":a.bal!=null?"Stand "+dLong(a.balD):TYPES[a.type]}</span></span>${a.bal!=null?`<span class="num">${eur(cashNow(a))}</span>`:`<span style="color:var(--acc);font-weight:600">Stand eintragen</span>`}</button></li>`).join("")}</ul>
  <button class="link" data-act="acc-new">Konto hinzufügen</button>
  <h2 style="margin-top:22px">Backup</h2><p class="sub" style="margin:4px 0 12px">${S.backup?"Letztes Backup am "+dLong(S.backup)+".":"Noch kein Backup gemacht."} Löschst du die Browserdaten von Chrome, sind auch die Daten der App weg. Mit der Backup-Datei holst du sie zurück oder überträgst sie auf ein anderes Gerät. Die Datei ist nicht verschlüsselt.</p>
  <div class="acts" style="margin:0"><button class="btn" data-act="backup">Backup speichern</button><button class="btn" data-act="restore">Backup laden</button><button class="btn bad" data-act="wipe">Alles löschen</button></div>`}
 
+const pct=(g,c)=>c>0?(g>=0?"+":"\u2212")+Math.abs(g/c*100).toFixed(1).replace(".",",")+" %":"";
+const nf=n=>n.toLocaleString("de-DE",{maximumFractionDigits:4});
+function lineChart(L){
+ const W=600,H=170,v=L.map(x=>x[1]),lo0=Math.min(...v),hi0=Math.max(...v),pd=(hi0-lo0||hi0*.1)*.1,lo=lo0-pd,hi=hi0+pd,X=i=>i/(L.length-1)*W,Y=a=>H-(a-lo)/(hi-lo)*H;
+ return`<h2 style="margin-bottom:2px">Wertverlauf</h2><p class="sub" id="lv">Sprünge entstehen durch Käufe und Verkäufe. Tippe auf die Kurve für einzelne Tage.</p>
+ <div id="lc" style="position:relative;margin:10px 0 4px;touch-action:pan-y"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="display:block;width:100%;height:170px;border-bottom:1px solid var(--line)" role="img" aria-label="Depotwert von ${eur(v[0])} am ${dLong(L[0][0])} bis ${eur(v.at(-1))} am ${dLong(L.at(-1)[0])}"><path d="M${L.map((x,i)=>X(i).toFixed(1)+" "+Y(x[1]).toFixed(1)).join("L")}" fill="none" stroke="var(--c1)" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg><i id="lx" hidden style="position:absolute;top:0;bottom:0;width:1px;background:var(--ink2);pointer-events:none"></i></div>
+ <div class="sub" style="display:flex;justify-content:space-between"><span>${dShort(L[0][0])} ${eur0(v[0])}</span><span>${dShort(L.at(-1)[0])} ${eur0(v.at(-1))}</span></div>`}
+function vDepot(){
+ const D=depot(),L=depotLine(),all=D.val+D.cash-D.paid,live=D.P.length&&D.P.every(p=>p.q.live);
+ let h=head("Depot",`<button class="btn" data-act="go" data-to="konten">Zu den Konten</button>`)+(S.demo?notes():"");
+ if(!D.P.length)return h+`<div class="empty"><h2>Noch keine Wertpapiere</h2><p>Importiere den Excel-Export von Finanzguru oder die CSV von Scalable. Daraus liest die App deine Käufe und Verkäufe. Du kannst Käufe auch selbst eintragen.</p><div class="acts" style="margin:0">${impBtn}<button class="btn" data-act="pos-new">Kauf eintragen</button></div></div>`;
+ const gl=(g,c)=>`<span class="num ${g>0?"pos":g<0?"neg":""}">${g>0?"+":""}${eur(g)}${c?" ("+pct(g,c)+")":""}</span>`;
+ h+=`<section class="hero"><h2>${live?"Depotwert":"Depotwert, geschätzt"}</h2><div class="big num">${eur(D.val)}</div><p style="margin-bottom:14px">${gl(D.gain,D.cost)} <span class="sub">gegenüber dem Kaufpreis</span></p>
+ ${D.cash?`<div class="led" style="grid-template-columns:1fr auto"><span>Verrechnungskonto</span><b class="num">${eur(D.cash)}</b></div>${D.cash<0?`<p class="sub" style="padding-bottom:8px">Steht im Minus, bis du die Überweisung vom Girokonto importierst.</p>`:""}`:""}
+ ${D.paid>0?`<div class="led" style="grid-template-columns:1fr auto"><span>Eingezahlt, abzüglich Auszahlungen</span><b class="num">${eur(D.paid)}</b></div><div class="led" style="grid-template-columns:1fr auto"><span>Gewinn insgesamt, auch aus Verkäufen</span><b>${gl(all,0)}</b></div>`:""}
+ <div class="acts" style="margin:8px 0 12px"><button class="btn pri" data-act="pos-new">Kauf oder Verkauf eintragen</button>${S.dep.key?`<button class="btn" data-act="px">Kurse aktualisieren</button>`:`<button class="btn" data-act="px-key">Aktuelle Kurse einrichten</button>`}</div>
+ <p class="sub" style="padding-bottom:12px">${live?"Schlusskurse vom "+dLong(D.d)+". Neue Kurse kommen täglich ab 12 Uhr.":"Ohne aktuelle Kurse rechnet die App mit dem Preis deines letzten Kaufs oder Verkaufs."}</p></section>
+ <div class="cols"><section><div class="sec-h"><h2>Wertpapiere</h2><button class="link" data-act="pos-new">Kauf eintragen</button></div><ul class="list">${D.P.map(p=>`<li><button class="row" data-act="pos" data-id="${esc(p.isin)}"><span class="a"><span class="t" style="display:block">${esc(p.name)}</span><span class="sub" style="display:block">${nf(p.n)} Stück zu ${eur(Math.round(p.q.p*100))}, ${dShort(p.q.d)}</span></span><span class="r"><span class="num" style="display:block">${eur(p.val)}</span><span class="sub">${gl(p.gain,p.cost).replace(/^(<span[^>]*>)[^(]*\((.*)\)/,"$1$2")}</span></span></button></li>`).join("")}</ul>
+ </section>${L.length>4?`<section>${lineChart(L)}</section>`:""}</div>
+ ${S.dep.key?`<button class="link" data-act="px-key">Kursdienst einstellen</button>`:""}`;
+ return h}
+function dPos(i){const p=positions().find(x=>x.isin===i);if(!p)return;const T=trades().filter(t=>t.isin===i).reverse();
+ sheet(`<h2>${esc(p.name)}</h2><p class="sub">${nf(p.n)} Stück, ISIN ${esc(i)}</p><div class="acts" style="margin-top:12px"><button class="btn pri" id="pb">Kauf oder Verkauf eintragen</button></div>
+ <table style="margin-top:14px">${T.map(t=>`<tr><td>${dShort(t.d)}${t.d.slice(2,4)}</td><td>${t.buy?"Kauf":"Verkauf"}, ${nf(t.n)} Stück</td><td class="r num">${eur(t.a)}</td><td class="r">${t.own?`<button class="link neg" style="padding:0" data-del="${t.id}">Löschen</button>`:""}</td></tr>`).join("")}</table>
+ <details><summary>Bestand oder Kürzel korrigieren</summary><label for="pn">Stückzahl</label><input type="text" id="pn" inputmode="decimal" value="${nf(p.n)}"><p class="sub">Nur ändern, wenn sie von der Scalable-App abweicht. Neue Käufe trägst du oben ein.</p>
+ <label for="ps">Kürzel für den Kurs</label><input type="text" id="ps" value="${esc(symOf(i))}" placeholder="z. B. EUNL.DEX"><p class="neg" id="pe"></p><div class="acts"><button class="btn" id="ok">Korrektur speichern</button></div></details>
+ <div class="acts">${cancel.replace("Abbrechen","Schließen")}</div>`);
+ $("#pb").onclick=()=>dTrade(i);
+ dlg.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{S.dep.tr=S.dep.tr.filter(t=>t.id!==b.dataset.del);dlg.close();if(await save())toast("Eintrag gelöscht");render()});
+ $("#ok").onclick=async()=>{const v=$("#pn").value.trim(),n=num(v.includes(",")?v:v.replace(/\.(?=\d{3}$)/,"")),sy=$("#ps").value.trim().toUpperCase();if(!(n>=0)||!v){$("#pe").textContent="Trag die Stückzahl als Zahl ein, z. B. 12 oder 3,5.";return}
+  if(Math.abs(n-p.n)>1e-6)S.dep.sh[i]={n,d:todayIso(),ts:Date.now()};
+  if(sy!==symOf(i)){S.dep.sym[i]=sy;delete S.dep.px[i];S.dep.ts=0}dlg.close();if(await save())toast("Gespeichert");render()}}
+function dTrade(pre){
+ const P=positions(),mine=P.map(p=>[p.isin,p.name]),has=new Set(mine.map(x=>x[0])),o=([i,n])=>`<option value="${esc(i)}" ${i===pre?"selected":""}>${esc(n)}</option>`;
+ sheet(`<h2>Kauf oder Verkauf eintragen</h2><label for="tw">Wertpapier</label><select id="tw">${mine.length?`<optgroup label="In deinem Depot">${mine.map(o).join("")}</optgroup>`:""}<optgroup label="Verbreitete ETFs">${Object.entries(ETF).filter(([i])=>!has.has(i)).map(([i,x])=>o([i,x[0]])).join("")}</optgroup><option value="">Anderes Wertpapier</option></select>
+ <div id="tn" hidden><label for="wn">Name</label><input type="text" id="wn"><label for="wi">ISIN</label><input type="text" id="wi" placeholder="12 Zeichen, z. B. IE00B4L5Y983"><label for="ws">Kürzel für den Kurs, falls bekannt</label><input type="text" id="ws" placeholder="z. B. EUNL.DEX"></div>
+ <label for="tk">Art</label><select id="tk"><option value="1">Kauf</option><option value="0">Verkauf</option></select>
+ <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div><label for="tq">Stückzahl</label><input type="text" id="tq" inputmode="decimal" placeholder="z. B. 2"></div><div><label for="tp">Kurs pro Stück (€)</label><input type="text" id="tp" inputmode="decimal"></div>
+ <div><label for="td">Datum</label><input type="date" id="td" value="${todayIso()}" max="${todayIso()}" style="width:100%;min-height:46px;border:1px solid var(--line);border-radius:10px;background:var(--sf);padding:8px 12px"></div><div><label for="tf">Gebühr (€)</label><input type="text" id="tf" inputmode="decimal" value="0"></div></div>
+ <p id="ts" style="margin-top:12px;font-weight:600"></p><p class="neg" id="te"></p><div class="acts">${cancel}<button class="btn pri" id="ok">Eintragen</button></div>`);
+ const get=()=>{const n=num($("#tq").value),pr=num($("#tp").value),f=num($("#tf").value),b=$("#tk").value==="1";return{n,pr,f,b,a:Math.round((n*pr+(b?f:-f))*100)}};
+ const sum=()=>{const g=get();$("#ts").textContent=g.n>0&&g.pr>0?(g.b?"Kosten: ":"Erlös: ")+eur(g.a):""};
+ const sel=()=>{const i=$("#tw").value,p=P.find(x=>x.isin===i);$("#tn").hidden=!!i;$("#tp").value=p?p.q.p.toFixed(2).replace(".",","):"";sum()};
+ $("#tw").onchange=sel;["tq","tp","tf"].forEach(x=>$("#"+x).oninput=sum);$("#tk").onchange=sum;sel();
+ $("#ok").onclick=async()=>{const g=get(),d=$("#td").value,e=m=>$("#te").textContent=m;let i=$("#tw").value,name=i?(P.find(x=>x.isin===i)?.name||ETF[i][0]):$("#wn").value.trim();
+  if(!i){i=$("#wi").value.trim().toUpperCase();if(!name||!/^[A-Z]{2}[A-Z0-9]{10}$/.test(i))return e("Trag Name und die 12-stellige ISIN ein. Sie steht in der Scalable-App beim Wertpapier.")}
+  if(!(g.n>0)||!(g.pr>0))return e("Trag Stückzahl und Kurs ein.");if(!parseDate(d)||d>todayIso())return e("Das Datum darf nicht in der Zukunft liegen.");
+  if(!g.b&&g.n>(P.find(x=>x.isin===i)?.n||0)+1e-6)return e("So viele Stück hast du nicht im Depot.");
+  const sy=$("#ws").value.trim().toUpperCase();if(!$("#tw").value&&sy)S.dep.sym[i]=sy;
+  S.dep.tr.push({id:uid(),ts:Date.now(),d,isin:i,name,buy:g.b,n:g.n,pr:g.pr,a:g.a});dlg.close();const ok=await save();render();if(ok)toast(g.b?"Kauf eingetragen":"Verkauf eingetragen");if(g.b&&S.dep.key&&!S.dep.px[i])updPrices(true)}}
+function dKey(){sheet(`<h2>Aktuelle Kurse einrichten</h2><p>Die Kurse kommen vom kostenlosen Dienst Alpha Vantage. Dafür brauchst du einmal einen eigenen Schlüssel.</p><ol style="padding-left:1.3em"><li>Öffne <a href="https://www.alphavantage.co/support/#api-key" target="_blank" rel="noopener" style="color:var(--acc)">alphavantage.co</a> und fordere einen kostenlosen Schlüssel an.</li><li>Kopiere ihn hier hinein.</li></ol><label for="kk">Schlüssel</label><input type="text" id="kk" autocomplete="off" value="${esc(S.dep.key)}"><p class="sub" style="margin-top:8px">Der Dienst erfährt, welche Wertpapiere abgefragt werden, aber keine Stückzahlen, Beträge oder Buchungen.</p><div class="acts">${cancel}<button class="btn pri" id="ok">Speichern</button></div>`);
+ $("#ok").onclick=async()=>{S.dep.key=$("#kk").value.trim().replace(/[^A-Za-z0-9]/g,"");dlg.close();await save();render();if(S.dep.key)updPrices()}}
+document.addEventListener("pointermove",lcMove);document.addEventListener("pointerdown",lcMove);
+function lcMove(e){const c=e.target.closest?.("#lc");if(!c)return;const L=depotLine(),b=c.getBoundingClientRect(),i=Math.max(0,Math.min(L.length-1,Math.round((e.clientX-b.left)/b.width*(L.length-1))));$("#lx").hidden=false;$("#lx").style.left=i/(L.length-1)*100+"%";$("#lv").textContent=dLong(L[i][0])+": "+eur(L[i][1])}
+
 function render(){
- const t=tab();
- $("#nav").innerHTML=TABS.map(([id,l,p])=>`<a href="#${id}" ${id===t?'aria-current="page"':""}><svg viewBox="0 0 24 24" aria-hidden="true">${p}</svg>${l}</a>`).join("");
- $("#view").innerHTML=!S.tx.length&&t!=="konten"?emptyView():{start:vStart,buchungen:vBuch,ausgaben:vAus,vertraege:vCon,konten:vKon}[t]()}
+ const t=tab();syncDepot();
+ $("#nav").innerHTML=TABS.map(([id,l,p])=>`<a href="#${id}" ${id===(t==="depot"?"konten":t)?'aria-current="page"':""}><svg viewBox="0 0 24 24" aria-hidden="true">${p}</svg>${l}</a>`).join("");
+ $("#view").innerHTML=!S.tx.length&&t!=="konten"&&t!=="depot"?emptyView():{start:vStart,buchungen:vBuch,ausgaben:vAus,vertraege:vCon,konten:vKon,depot:vDepot}[t]()}
 let tt;function toast(m,ms=3500){$("#toast").textContent=m;clearTimeout(tt);tt=setTimeout(()=>$("#toast").textContent="",ms)}
 const dlg=$("#dlg");
 function sheet(h){dlg.innerHTML=h;if(!dlg.open)dlg.showModal();dlg.scrollTop=0}
@@ -610,7 +742,7 @@ function dImport(rows,hi,m,sig,fn){
  <div class="acts"><button class="btn" id="rm">Spalten ändern</button>${cancel}<button class="btn pri" id="ok">Importieren</button></div>`);
  const cur=()=>$("#fl").checked?list.map(t=>({...t,a:-t.a})):list;
  const upd=()=>{const a=acc($("#ia").value),l=cur(),n=newOnes(a.id,l).length;const mis=own&&a.iban&&a.iban!==own;
-  $("#is").innerHTML=(mis?`<strong class="neg">Achtung: Die IBAN in der Datei gehört zu einem anderen Konto.</strong><br>`:"")+(n===l.length?"Alle sind neu.":n?`${n} sind neu, ${l.length-n} hast du schon.`:"Alle Buchungen sind schon in der App.");
+  $("#is").innerHTML=(mis?`<strong class="neg">Achtung: Die IBAN in der Datei gehört zu einem anderen Konto.</strong><br>`:"")+(a.type==="karte"&&wrongSigns(l.map(t=>({...t,src:0})))?`<strong class="neg">Die meisten Käufe stehen mit Plus da. Ändere den Haken bei „Plus und Minus vertauschen“.</strong><br>`:"")+(n===l.length?"Alle sind neu.":n?`${n} sind neu, ${l.length-n} hast du schon.`:"Alle Buchungen sind schon in der App.");
   $("#ip").innerHTML=l.slice(0,4).map(t=>`<tr><td>${dShort(t.d)}</td><td>${esc(label(t).slice(0,30))}</td><td class="r">${amt(t.a)}</td></tr>`).join("")};
  const auto=()=>{$("#fl").checked=acc($("#ia").value).type==="karte"&&list.filter(t=>t.a>0).length>list.length*.7;upd()};
  $("#ia").onchange=auto;$("#fl").onchange=upd;auto();
@@ -618,8 +750,8 @@ function dImport(rows,hi,m,sig,fn){
  $("#ok").onclick=async()=>{const n=applyImport($("#ia").value,cur());dlg.close();const ok=await save();navigator.storage?.persist?.().catch(()=>{});UI.m=todayIso().slice(0,7);render();if(ok)toast(n===1?"1 Buchung importiert":n+" Buchungen importiert")}}
 function restore(txt){let o;try{o=JSON.parse(txt)}catch(e){}
  const okS=o&&o.v===1&&Array.isArray(o.accs)&&Array.isArray(o.tx)&&o.accs.every(a=>a&&TYPES[a.type]&&/^\w+$/.test(a.id))&&o.tx.every(t=>t&&/^\w+$/.test(t.id)&&parseDate(t.d)===t.d&&Number.isFinite(t.a));
- if(!okS)return fail("Das ist kein Backup dieser App. Die Datei heißt normalerweise kassensturz-backup und endet auf .json.");
- const go=async()=>{S={...freshState(),...o};reset();if(await save())toast("Backup geladen");render()};
+ if(!okS||(o.dep&&(typeof o.dep!=="object"||!Object.values(o.dep.px||{}).every(Array.isArray)||!(o.dep.tr||[]).every(t=>t&&/^\w+$/.test(t.id)&&parseDate(t.d)===t.d&&t.n>0&&Number.isFinite(t.a)))))return fail("Das ist kein Backup dieser App. Die Datei heißt normalerweise kassensturz-backup und endet auf .json.");
+ const go=async()=>{S=fill(o);reset();if(await save())toast("Backup geladen");render()};
  S.tx.length&&!S.demo?ask("Backup laden?",`Die ${S.tx.length} Buchungen auf diesem Gerät werden durch ${o.tx.length} Buchungen aus dem Backup ersetzt.`,"Ersetzen",go):go()}
 async function backup(){S.backup=todayIso();await save();const u=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:"application/json"})),a=document.createElement("a");a.href=u;a.download="kassensturz-backup-"+todayIso()+".json";a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);toast("Backup liegt in deinen Downloads");render()}
 
@@ -627,15 +759,16 @@ async function backup(){S.backup=todayIso();await save();const u=URL.createObjec
 document.addEventListener("click",async e=>{const b=e.target.closest("[data-act]");if(e.target===dlg)return dlg.close();if(!b)return;const d=b.dataset;
  switch(d.act){case"close":dlg.close();break;case"go":UI.noS=false;UI.fMon=UI.fCat=UI.fAcc=UI.q="";location.hash=d.to;break;case"import":pick("csv");break;case"restore":pick("json");break;
  case"demo":S=demoState();await save();UI.m=todayIso().slice(0,7);location.hash="start";render();break;case"reset-demo":S=freshState();await save();location.hash="start";render();break;
- case"tx":dTx(d.id);break;case"con":dCon(d.id);break;case"blist":dList(d.l,d.m||undefined);break;case"alls":UI.noS=false;render();break;case"acc":dAcc(d.id);break;case"acc-new":dAcc();break;case"backup":backup();break;
+ case"tx":dTx(d.id);break;case"con":dCon(d.id);break;case"blist":dList(d.l,d.m||undefined);break;case"fixsign":{const n=S.tx.length,id=fixSigns();await save();render();if(id){dAcc(id);const x=n-S.tx.length;$("#hint").textContent=(x?`Korrigiert, ${x} doppelte Käufe entfernt. `:"Korrigiert. ")+"Prüfe jetzt den Stand: Was du auf der Karte noch schuldest, trägst du mit Minus ein, z. B. -120,50."}break}case"pos":dPos(d.id);break;case"pos-new":dTrade();break;case"px":updPrices();break;case"px-key":dKey();break;case"alls":UI.noS=false;render();break;case"acc":dAcc(d.id);break;case"acc-new":dAcc();break;case"backup":backup();break;
  case"mon":UI.m=shiftM(UI.m,+d.n);render();break;case"setm":UI.m=d.m;render();scrollTo(0,0);break;case"cat":UI.fCat=d.c;UI.fMon=UI.m;UI.fAcc=UI.q="";UI.noS=true;location.hash="buchungen";break;
  case"more":UI.lim+=200;$("#txl").innerHTML=txList();break;
  case"wipe":ask("Alles löschen?","Alle Konten, Buchungen und Einstellungen werden von diesem Gerät gelöscht. Das lässt sich nur mit einem Backup rückgängig machen.","Alles löschen",async()=>{S=freshState();await save();render()})}});
 document.addEventListener("input",e=>{const id=e.target.id;if(["q","fMon","fCat","fAcc"].includes(id)){UI[id]=e.target.value;if(id==="fMon")UI.noS=false;UI.lim=120;$("#txl").innerHTML=txList()}});
 addEventListener("hashchange",()=>{render();scrollTo(0,0)});
-document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!dlg.open&&document.activeElement?.id!=="q"){reset();render()}});
-(async()=>{try{const s=await load();if(s)S={...freshState(),...s}}catch(e){toast("Der Speicher ist nicht erreichbar. Öffne die App in einem normalen Chrome-Fenster, nicht inkognito.",9000)}
- render();if("serviceWorker"in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{})})();
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!dlg.open&&document.activeElement?.id!=="q"){reset();render();autoPrices()}});
+(async()=>{try{const s=await load();if(s)S=fill(s)}catch(e){toast("Der Speicher ist nicht erreichbar. Öffne die App in einem normalen Chrome-Fenster, nicht inkognito.",9000)}
+ render();autoPrices();setInterval(()=>{if(!document.hidden&&!dlg.open)autoPrices()},6e4);
+ if("serviceWorker"in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{})})();
 </script>
 </body>
 </html>
